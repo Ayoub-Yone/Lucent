@@ -234,34 +234,27 @@ pub async fn list_apps() -> Result<Vec<AppEntry>, String> {
     blocking(|| Ok(apps_enum::list_apps())).await
 }
 
-fn save_pins(state: &AppState, pins: Vec<apps_enum::Pin>) -> Result<(), String> {
-    let json = serde_json::to_string(&pins).map_err(|e| e.to_string())?;
-    state.db.kv_set("pinned_apps", &json).map_err(|e| e.to_string())?;
-    apps_enum::set_pins(pins);
-    Ok(())
+/// Reads the Windows Start menu on demand and refreshes the dock's cached pin snapshot.
+#[tauri::command]
+pub async fn list_start_pins() -> Result<Vec<apps_enum::Pin>, String> {
+    blocking(apps_enum::list_start_pins).await
 }
 
-/// Appends to the WinGlass pin list (dock order = list order); no-op if already pinned.
+/// Pins an app in the user's Windows Start menu.
 #[tauri::command]
-pub async fn pin_app(state: State<'_, AppState>, target: String, name: String, icon_key: String) -> Result<(), String> {
-    let lookup = target.clone();
-    let exe = blocking(move || Ok(apps_enum::target_exe(&lookup))).await?;
-    let mut pins = apps_enum::pins();
-    let same = |p: &apps_enum::Pin| {
-        p.target.eq_ignore_ascii_case(&target)
-            || matches!((&p.exe, &exe), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
-    };
-    if !pins.iter().any(same) {
-        pins.push(apps_enum::Pin { target, name, icon_key, exe });
-    }
-    save_pins(&state, pins)
+pub async fn pin_app(target: String) -> Result<(), String> {
+    blocking(move || {
+        check_target(&target)?;
+        apps_enum::set_start_pin(&target, true)
+    }).await
 }
 
 #[tauri::command]
-pub fn unpin_app(state: State<'_, AppState>, target: String) -> Result<(), String> {
-    let mut pins = apps_enum::pins();
-    pins.retain(|p| p.target != target);
-    save_pins(&state, pins)
+pub async fn unpin_app(target: String) -> Result<(), String> {
+    blocking(move || {
+        check_target(&target)?;
+        apps_enum::set_start_pin(&target, false)
+    }).await
 }
 
 #[tauri::command]
@@ -511,7 +504,7 @@ pub async fn set_hotspot(on: bool) -> Result<(), String> {
     blocking(move || telemetry::set_hotspot(on)).await
 }
 
-/// Windows-button power section ("lock" | "sleep" | "restart" | "shutdown"). The menu confirms
+/// Windows-button power section ("lock" | "sleep" | "hibernate" | "restart" | "shutdown"). The menu confirms
 /// restart / shut down before calling this.
 #[tauri::command]
 pub async fn power_action(action: String) -> Result<(), String> {

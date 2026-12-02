@@ -10,6 +10,8 @@ export type ThemeId = "liquid-glass" | "matte-glass" | "midnight" | "white" | "b
 export type SizePreset = "xs" | "compact" | "medium" | "large";
 export type DockPosition = "bottom" | "top" | "left" | "right";
 export type TaskbarMode = "native" | "auto_hide" | "completely_hidden";
+/** Time presentation in clocks, calendars, reminders and widget timestamps. */
+export type TimeFormat = "auto" | "12h" | "24h";
 export type Language = "fr" | "en" | "es" | "ar" | "de" | "tr" | "ja" | "pt" | "it" | "ru" | "ko" | "zh";
 /** « Window Animation Style » (genie.rs `Style`): "none" = instant, no transition at all. */
 export type WindowAnimationStyle = "genie" | "warp" | "pop" | "glide" | "none";
@@ -112,6 +114,7 @@ export interface Settings {
   ecoMode: boolean;
   accent: string;
   language: Language;
+  timeFormat: TimeFormat;
   /** « Clair ↔ Givré »: 0 ultra-clear optical glass .. 1 deep matte frost (liquid-glass themes). */
   glassFrostLevel: number;
   /** « Mode Clear »: no bar background, each widget floats in its own capsule. */
@@ -463,6 +466,13 @@ export interface BrightnessDisplay {
   name: string;
   internal: boolean;
   percent: number;
+}
+
+export interface StartPin {
+  target: string;
+  name: string;
+  iconKey: string;
+  exe: string | null;
 }
 
 /** Integrated launcher result (Start Menu / Desktop / packaged Store apps / App Paths). */

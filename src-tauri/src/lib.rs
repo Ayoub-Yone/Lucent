@@ -187,6 +187,7 @@ pub fn run() {
             commands::user_display_name,
             commands::set_menu_backdrop,
             commands::list_apps,
+            commands::list_start_pins,
             commands::pin_app,
             commands::unpin_app,
             commands::get_app_icon,
@@ -332,9 +333,14 @@ pub fn run() {
             win32::memory::start();
             win32::media_smtc::start(handle.clone());
             win32::audio::start(handle.clone());
-            if let Some(pins) = handle.state::<AppState>().db.kv_get("pinned_apps").and_then(|j| serde_json::from_str(&j).ok()) {
-                win32::apps_enum::set_pins(pins);
-            }
+            // Populate the dock's cache once at startup. Subsequent reads happen only when the
+            // Start menu opens or after a pin action, never on the dock's 1.5-second app poll.
+            let start_pins_handle = handle.clone();
+            std::thread::spawn(move || {
+                if win32::apps_enum::list_start_pins().is_ok() {
+                    let _ = start_pins_handle.emit_to("dock", "apps:foreground", 0i64);
+                }
+            });
             let snapshot = handle
                 .state::<AppState>()
                 .db

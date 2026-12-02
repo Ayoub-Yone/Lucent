@@ -1,7 +1,9 @@
-//! Live top-level windows (EnumWindows) + taskbar pinned shortcuts + HICON -> PNG icons.
+//! Live top-level windows (EnumWindows) + Windows Start pins + HICON -> PNG icons.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -25,7 +27,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ILFree, IShellLinkW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGetFileInfoW, SHParseDisplayName,
+    ILFree, IShellLinkW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGetFileInfoW, SHOpenFolderAndSelectItems, SHParseDisplayName,
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -69,7 +71,7 @@ pub(crate) struct RawWindow {
     pub exe: String,
 }
 
-/// One WinGlass pin, in dock order. Persisted as JSON in `kv.pinned_apps`.
+/// One application pinned in the Windows Start menu.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pin {
@@ -81,24 +83,99 @@ pub struct Pin {
     pub exe: Option<String>,
 }
 
-/// None until loaded from SQLite or seeded once from the Windows taskbar pins.
-static PINS: Lazy<Mutex<Option<Vec<Pin>>>> = Lazy::new(|| Mutex::new(None));
+/// The latest successful Start-menu export.
+static PINS: Lazy<Mutex<Vec<Pin>>> = Lazy::new(|| Mutex::new(Vec::new()));
+static START_EXPORT: Mutex<()> = Mutex::new(());
 /// Unpinned app keys in the order they first appeared, so focus (EnumWindows z-order) never reorders the dock.
 static LAUNCH_ORDER: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
-pub fn set_pins(pins: Vec<Pin>) {
-    *PINS.lock() = Some(pins);
+/// Refresh the dock's pinned entries from the signed-in user's Windows Start menu.
+pub fn list_start_pins() -> Result<Vec<Pin>, String> {
+    let _export = START_EXPORT.lock();
+    let pins = read_start_pins()?;
+    let old = PINS.lock().clone();
+    let mut next = Vec::with_capacity(pins.len());
+
+    for pin in pins {
+        let target = pin.target;
+        if next.iter().any(|pin: &Pin| pin.target.eq_ignore_ascii_case(&target)) {
+            continue;
+        }
+        if let Some(pin) = old.iter().find(|pin| pin.target.eq_ignore_ascii_case(&target)) {
+            next.push(pin.clone());
+            continue;
+        }
+        let exe = target_exe(&target);
+        next.push(Pin {
+            name: pin.name,
+            icon_key: pin.icon_key,
+            target,
+            exe,
+        });
+    }
+    *PINS.lock() = next.clone();
+    Ok(next)
 }
 
-pub fn pins() -> Vec<Pin> {
-    if let Some(p) = PINS.lock().as_ref() {
-        return p.clone();
+/// Request that Windows changes a Start-menu pin. The Explorer shell owns this operation, so the
+/// app only invokes its canonical context-menu verb and then re-reads the exported layout.
+pub fn set_start_pin(target: &str, pinned: bool) -> Result<(), String> {
+    if let Err(error) = run_start_pins_script("Set", Some(target), Some(pinned)) {
+        let target = target.to_owned();
+        with_com(move || select_in_explorer(&target)).and_then(Result::ok).ok_or(error)?;
+        return Err("start-pin-manual".into());
     }
-    let seed: Vec<Pin> = pinned_shortcuts()
-        .into_iter()
-        .map(|s| Pin { target: s.path.clone(), name: s.name, icon_key: s.path, exe: s.target })
-        .collect();
-    PINS.lock().get_or_insert(seed).clone()
+    let _ = list_start_pins()?;
+    Ok(())
+}
+
+fn select_in_explorer(target: &str) -> windows::core::Result<()> {
+    let name = wide(target);
+    unsafe {
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut pidl, 0, None)?;
+        let result = SHOpenFolderAndSelectItems(pidl, None, 0);
+        ILFree(Some(pidl));
+        result
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartPin {
+    target: String,
+    name: String,
+    icon_key: String,
+}
+
+const START_PINS_SCRIPT: &str = include_str!("start_pins.ps1");
+
+fn read_start_pins() -> Result<Vec<StartPin>, String> {
+    let output = run_start_pins_script("Read", None, None)?;
+    serde_json::from_slice(&output).map_err(|error| format!("Windows returned invalid Start pins: {error}"))
+}
+
+fn run_start_pins_script(mode: &str, target: Option<&str>, pinned: Option<bool>) -> Result<Vec<u8>, String> {
+    let script = base64::engine::general_purpose::STANDARD.encode(START_PINS_SCRIPT.as_bytes());
+    let invocation = "$script = [scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:WINGLASS_START_PINS_SCRIPT))); & $script -Mode $env:WINGLASS_START_PINS_MODE -Target $env:WINGLASS_START_PINS_TARGET -Pinned ([Convert]::ToBoolean($env:WINGLASS_START_PINS_PINNED))";
+    let mut command = Command::new("powershell.exe");
+    command
+        .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+        .args(["-NoProfile", "-NonInteractive", "-Command", invocation])
+        .env("WINGLASS_START_PINS_SCRIPT", script)
+        .env("WINGLASS_START_PINS_MODE", mode)
+        .env("WINGLASS_START_PINS_TARGET", target.unwrap_or_default())
+        .env("WINGLASS_START_PINS_PINNED", pinned.unwrap_or(false).to_string());
+    let output = command.output().map_err(|error| format!("could not run Windows Start integration: {error}"))?;
+    if !output.status.success() {
+        return Err(power_shell_error(&output.stderr));
+    }
+    Ok(output.stdout)
+}
+
+fn power_shell_error(stderr: &[u8]) -> String {
+    let detail = String::from_utf8_lossy(stderr).trim().to_string();
+    if detail.is_empty() { "Windows could not update the Start menu".into() } else { detail }
 }
 
 /// Executable behind a launch target, for matching its windows.
@@ -118,19 +195,10 @@ pub fn target_exe(target: &str) -> Option<String> {
     .flatten()
 }
 
-struct PinnedShortcut {
-    path: String,
-    name: String,
-    target: Option<String>,
-}
-
 /// Successful icon extractions only — failures are retried on the next request. Bounded: a long
 /// session sees many short-lived windows, and each PNG data URL is several KB.
 pub const ICON_CACHE_CAPACITY: usize = 64;
 static ICON_CACHE: Lazy<Mutex<LruCache<String>>> = Lazy::new(|| Mutex::new(LruCache::new(ICON_CACHE_CAPACITY)));
-static PINNED_CACHE: Lazy<Mutex<Option<(Instant, Vec<(String, String, Option<String>)>)>>> =
-    Lazy::new(|| Mutex::new(None));
-
 type StaJob = Box<dyn FnOnce() + Send>;
 
 /// Dedicated single-threaded-apartment worker. Shell APIs (SHGetFileInfoW, IShellLinkW) require
@@ -269,12 +337,6 @@ pub(crate) fn enumerate_windows() -> Vec<RawWindow> {
     out
 }
 
-fn pinned_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| {
-        PathBuf::from(a).join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar")
-    })
-}
-
 pub(crate) fn resolve_shortcut(path: &Path) -> Option<String> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -286,43 +348,6 @@ pub(crate) fn resolve_shortcut(path: &Path) -> Option<String> {
         let target = from_wide(&buf);
         if target.is_empty() { None } else { Some(target) }
     }
-}
-
-fn pinned_shortcuts() -> Vec<PinnedShortcut> {
-    {
-        let cache = PINNED_CACHE.lock();
-        if let Some((at, items)) = cache.as_ref() {
-            if at.elapsed() < Duration::from_secs(30) {
-                return items
-                    .iter()
-                    .map(|(p, n, t)| PinnedShortcut { path: p.clone(), name: n.clone(), target: t.clone() })
-                    .collect();
-            }
-        }
-    }
-    let mut items: Vec<(String, String, Option<String>)> = Vec::new();
-    if let Some(dir) = pinned_dir() {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            let mut paths: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("lnk")).unwrap_or(false))
-                .collect();
-            paths.sort();
-            let resolved = with_com(move || {
-                paths
-                    .into_iter()
-                    .map(|path| {
-                        let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                        let target = resolve_shortcut(&path);
-                        (path.to_string_lossy().to_string(), name, target)
-                    })
-                    .collect::<Vec<_>>()
-            });
-            items = resolved.unwrap_or_default();
-        }
-    }
-    *PINNED_CACHE.lock() = Some((Instant::now(), items.clone()));
-    items.into_iter().map(|(path, name, target)| PinnedShortcut { path, name, target }).collect()
 }
 
 pub(crate) fn display_name(exe: &str, fallback_title: &str) -> String {
@@ -443,7 +468,7 @@ pub fn list_apps() -> Vec<AppEntry> {
     let mut used = vec![false; raw.len()];
     let mut out = Vec::new();
 
-    for pin in pins() {
+    for pin in PINS.lock().clone() {
         let target_lower = pin.exe.as_ref().map(|t| t.to_ascii_lowercase());
         let mut windows = Vec::new();
         if let Some(target) = &target_lower {

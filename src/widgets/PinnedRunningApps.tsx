@@ -176,7 +176,7 @@ function AppButton(props: {
           icon: Pin,
           separatorBefore: true,
           disabled: !app.exePath,
-          onSelect: () => app.exePath && ipc.pinApp(app.exePath, app.name, app.iconKey).then(onChanged, (e) => onError(errorMessage(e))),
+          onSelect: () => app.exePath && ipc.pinApp(app.exePath).then(onChanged, (e) => onError(errorMessage(e))),
         },
   ];
 

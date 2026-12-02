@@ -9,6 +9,7 @@ import { applyTheme } from "./engine/ThemeEngine";
 import { I18nProvider, normalizeLang } from "./i18n";
 import { isMiniPlayerDetached, MiniPlayer } from "./widgets/MediaController";
 import { useSettings } from "./lib/hooks";
+import { setTimeFormat } from "./lib/format";
 import { broadcast, ipc, subscribe } from "./lib/ipc";
 
 // One chunk per window: each WebView2 renderer parses and keeps only the code it shows (the toast
@@ -115,6 +116,8 @@ function WindowContent({ kind }: { kind: WindowKind }) {
 export default function App() {
   useThemeSync();
   const settings = useSettings();
+  // Formatters are also used during render, so update their shared preference before children read it.
+  setTimeFormat(settings?.timeFormat);
   const kind = currentWindow();
   useEffect(() => {
     document.documentElement.dataset.window = kind;

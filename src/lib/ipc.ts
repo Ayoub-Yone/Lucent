@@ -2,12 +2,14 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { t } from "../i18n";
 import type {
   UsbDrive,
   AccountStatus,
   AppEntry,
   AppAudio,
   AppHit,
+  StartPin,
   BrightnessDisplay,
   ClipItem,
   MicState,
@@ -38,6 +40,23 @@ import type {
 } from "../types/winglass";
 
 export type HitRect = [number, number, number, number];
+
+export function findStartPin(pins: StartPin[], target: string): StartPin | undefined {
+  const path = target.toLowerCase();
+  return pins.find((pin) => pin.target.toLowerCase() === path || pin.exe?.toLowerCase() === path);
+}
+
+async function changeStartPin(command: "pin_app" | "unpin_app", target: string): Promise<void> {
+  try {
+    await invoke(command, { target });
+  } catch (error) {
+    if (errorMessage(error) !== "start-pin-manual") throw error;
+    const title = t(command === "pin_app" ? "apps.pin" : "apps.unpin");
+    const subtitle = t("apps.pinInExplorer");
+    await ipc.pushToast({ id: "start-pin-manual", kind: "system", title, subtitle }).catch(() => undefined);
+    throw new Error(subtitle);
+  }
+}
 
 export const ipc = {
   getSettings: () => invoke<Settings>("get_settings"),
@@ -82,6 +101,7 @@ export const ipc = {
   setMenuBackdrop: (rect: [number, number, number, number] | null) => invoke<void>("set_menu_backdrop", { rect, cssWidth: window.innerWidth }),
 
   listApps: () => invoke<AppEntry[]>("list_apps"),
+  listStartPins: () => invoke<StartPin[]>("list_start_pins"),
   getAppIcon: (key: string) => invoke<string | null>("get_app_icon", { key }),
   /** `icon`: the dock icon's screen rect [l, t, r, b] in physical px, for the genie minimize / restore. */
   activateWindow: (hwnd: number, icon?: [number, number, number, number]) => invoke<void>("activate_window", { hwnd, icon: icon ?? null }),
@@ -92,8 +112,8 @@ export const ipc = {
   closeAppWindow: (hwnd: number) => invoke<void>("close_app_window", { hwnd }),
   launchApp: (path: string) => invoke<void>("launch_app", { path }),
   openFilesWith: (path: string, files: string[]) => invoke<void>("open_files_with", { path, files }),
-  pinApp: (target: string, name: string, iconKey: string) => invoke<void>("pin_app", { target, name, iconKey }),
-  unpinApp: (target: string) => invoke<void>("unpin_app", { target }),
+  pinApp: (target: string) => changeStartPin("pin_app", target),
+  unpinApp: (target: string) => changeStartPin("unpin_app", target),
   openTarget: (target: string) => invoke<void>("open_target", { target }),
   searchInstalledApps: (query: string) => invoke<AppHit[]>("search_installed_apps", { query }),
 
@@ -143,7 +163,7 @@ export const ipc = {
   cycleKeyboardLayout: () => invoke<void>("cycle_keyboard_layout"),
   /** Restart / shutdown must be confirmed in the UI first. */
   openWinxItem: (id: string) => invoke<void>("open_winx_item", { id }),
-  powerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => invoke<void>("power_action", { action }),
+  powerAction: (action: "lock" | "sleep" | "hibernate" | "restart" | "shutdown") => invoke<void>("power_action", { action }),
 
   getProviders: () => invoke<ProviderResult[]>("get_providers"),
   refreshProvider: (id: ProviderId) => invoke<ProviderResult>("refresh_provider", { id }),

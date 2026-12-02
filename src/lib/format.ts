@@ -4,6 +4,21 @@
 
 import { getLang, getLocale, t } from "../i18n";
 
+export type TimeFormat = "auto" | "12h" | "24h";
+
+let activeTimeFormat: TimeFormat = "auto";
+
+/** Kept in sync with Settings by the app root so non-React formatters share the preference. */
+export function setTimeFormat(value: TimeFormat | undefined): void {
+  activeTimeFormat = value === "12h" || value === "24h" ? value : "auto";
+}
+
+function hour12(): boolean {
+  if (activeTimeFormat === "12h") return true;
+  if (activeTimeFormat === "24h") return false;
+  return new Intl.DateTimeFormat(getLocale(), { hour: "numeric" }).resolvedOptions().hour12 ?? false;
+}
+
 const numberCache = new Map<string, Intl.NumberFormat>();
 
 function numberFormat(key: string, make: (locale: string) => Intl.NumberFormat): Intl.NumberFormat {
@@ -75,23 +90,22 @@ export function formatClock(totalSeconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
 
-/** "16:00" (fr) / "4:00 PM" (en) */
+/** Local time, honoring the selected 12- or 24-hour preference. */
 export function formatTime(date: Date, timeZone?: string): string {
-  return getLang() === "fr"
-    ? date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone })
-    : date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone });
+  const twelveHour = hour12();
+  return date.toLocaleTimeString(getLocale(), { hour: twelveHour ? "numeric" : "2-digit", minute: "2-digit", hour12: twelveHour, timeZone });
 }
 
-/** "16:04:09": 24 h with seconds in every locale (clock flyout). */
+/** Local time with seconds for the clock flyout. */
 export function formatTimeSeconds(date: Date): string {
-  return date.toLocaleTimeString(getLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const twelveHour = hour12();
+  return date.toLocaleTimeString(getLocale(), { hour: twelveHour ? "numeric" : "2-digit", minute: "2-digit", second: "2-digit", hour12: twelveHour });
 }
 
-/** Hour tick for the weather strip: "16h" (fr) / "4pm" (en) */
+/** Compact hour label for the weather strip. */
 export function formatHour(date: Date): string {
-  return getLang() === "fr"
-    ? `${date.getHours()}h`
-    : date.toLocaleTimeString("en-US", { hour: "numeric" }).replace(" ", "").toLowerCase();
+  const twelveHour = hour12();
+  return date.toLocaleTimeString(getLocale(), { hour: twelveHour ? "numeric" : "2-digit", hour12: twelveHour }).replace(" ", "").toLowerCase();
 }
 
 /** Short weekday without the trailing period French adds: "lun" / "Mon". */

@@ -13,7 +13,7 @@ import { ContextMenu } from "../components/ContextMenu";
 import { getHub } from "../engine/DataHub";
 import { Popover, WidgetCard } from "../components/ui";
 import { useI18n } from "../i18n";
-import { errorMessage, ipc, subscribe } from "../lib/ipc";
+import { errorMessage, findStartPin, ipc, subscribe } from "../lib/ipc";
 import type { AppHit, PathHit, WidgetProps } from "../types/winglass";
 
 type Item =
@@ -51,8 +51,11 @@ export function SearchWidget({ span, preview }: WidgetProps) {
     e.stopPropagation();
     const at = { x: e.clientX, y: e.clientY };
     ipc
-      .listApps()
-      .then((apps) => setCtx({ ...at, hit, pinned: apps.some((a) => a.pinnedPath === hit.path) }))
+      .listStartPins()
+      .then((pins) => {
+        const pin = findStartPin(pins, hit.path);
+        setCtx({ ...at, hit: pin ? { ...hit, path: pin.target } : hit, pinned: !!pin });
+      })
       .catch((err) => setError(errorMessage(err)));
   };
 
@@ -234,7 +237,7 @@ export function SearchWidget({ span, preview }: WidgetProps) {
               items={[
                 ctx.pinned
                   ? { id: "unpin", label: t("apps.unpin"), icon: PinOff, onSelect: () => ipc.unpinApp(ctx.hit.path).catch((e) => setError(errorMessage(e))) }
-                  : { id: "pin", label: t("apps.pin"), icon: Pin, onSelect: () => ipc.pinApp(ctx.hit.path, ctx.hit.name, ctx.hit.path).catch((e) => setError(errorMessage(e))) },
+                  : { id: "pin", label: t("apps.pin"), icon: Pin, onSelect: () => ipc.pinApp(ctx.hit.path).catch((e) => setError(errorMessage(e))) },
               ]}
             />
           )}

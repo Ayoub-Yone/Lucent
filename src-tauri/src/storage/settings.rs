@@ -169,7 +169,7 @@ impl Default for PrayerConfig {
 pub const DEFAULT_FROST_LEVEL: f64 = 0.2;
 
 /// Current settings document revision.
-pub const SCHEMA: u32 = 7;
+pub const SCHEMA: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -202,6 +202,8 @@ pub struct Settings {
     pub accent: String,
     /// UI language: "fr" (default) | "en" | "es" | "de" | "pt" | "it" | "ru" | "tr" | "ar" | "ja" | "ko" | "zh".
     pub language: String,
+    /// "auto" follows the locale, while "12h" and "24h" apply throughout the interface.
+    pub time_format: String,
     /// « Clair ↔ Givré »: 0.0 ultra-clear optical glass .. 1.0 deep matte frost (0.2 default).
     pub glass_frost_level: f64,
     /// « Mode Clear »: no bar background, every widget floats in its own capsule.
@@ -250,6 +252,7 @@ impl Default for Settings {
             eco_mode: crate::win32::os::low_end_pc(),
             accent: "#0A84FF".into(),
             language: "fr".into(),
+            time_format: "auto".into(),
             glass_frost_level: DEFAULT_FROST_LEVEL,
             clear_mode: false,
             music_ambiance: false,
@@ -323,6 +326,9 @@ impl Settings {
             // Revision 7: the first-launch Setup Wizard. An existing install has been set up already.
             settings.has_completed_setup = true;
         }
+        if !matches!(settings.time_format.as_str(), "auto" | "12h" | "24h") {
+            settings.time_format = "auto".into();
+        }
         settings.glass_frost_level = if settings.glass_frost_level.is_finite() { settings.glass_frost_level.clamp(0.0, 1.0) } else { DEFAULT_FROST_LEVEL };
         settings.dock_radius = if settings.dock_radius.is_finite() { settings.dock_radius.clamp(8.0, 34.0) } else { 22.0 };
         settings.glass_refraction = if settings.glass_refraction.is_finite() { settings.glass_refraction.clamp(0.5, 2.0) } else { 1.0 };
@@ -353,7 +359,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_FROST_LEVEL, Settings};
+    use super::{DEFAULT_FROST_LEVEL, SCHEMA, Settings};
 
     #[test]
     fn first_launch_is_french_matte_live_glass_with_hidden_taskbar() {
@@ -445,10 +451,14 @@ mod tests {
         assert_eq!(s.glass_frost_level, DEFAULT_FROST_LEVEL);
         let (s, _) = Settings::parse(r#"{"schema":5,"glassFrostLevel":0.45}"#);
         assert_eq!(s.glass_frost_level, 0.45);
-        // A current document keeps its level (clamped) and theme.
+        // Revision 8 adds the time-format preference. Older documents use the locale default.
         let (s, changed) = Settings::parse(r#"{"schema":7,"theme":"midnight","glassFrostLevel":3.0}"#);
+        assert!(changed);
+        assert_eq!(s.time_format, "auto");
+        // A current document keeps its level (clamped) and theme.
+        let (s, changed) = Settings::parse(&format!(r#"{{"schema":{SCHEMA},"theme":"midnight","glassFrostLevel":3.0,"timeFormat":"24h"}}"#));
         assert!(!changed);
-        assert_eq!((s.theme.as_str(), s.glass_frost_level), ("midnight", 1.0));
+        assert_eq!((s.theme.as_str(), s.glass_frost_level, s.time_format.as_str()), ("midnight", 1.0, "24h"));
         assert!(!s.uses_glass_capture());
     }
 
@@ -458,7 +468,7 @@ mod tests {
         let (s, changed) = Settings::parse(r#"{"schema":6,"theme":"midnight"}"#);
         assert!(changed && s.has_completed_setup, "an existing install skips the wizard");
         assert_eq!((s.window_animation_style.as_str(), s.glass_tint.as_str()), ("genie", "clear"));
-        let (s, _) = Settings::parse(r#"{"schema":7,"hasCompletedSetup":false}"#);
+        let (s, _) = Settings::parse(&format!(r#"{{"schema":{SCHEMA},"hasCompletedSetup":false}}"#));
         assert!(!s.has_completed_setup, "a wizard left unfinished comes back");
     }
 }

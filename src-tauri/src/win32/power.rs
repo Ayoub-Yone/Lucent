@@ -1,4 +1,4 @@
-//! Windows-button power section: lock, sleep, restart, shut down. Restart and shut down are only
+//! Windows-button power section: lock, sleep, hibernate, restart, shut down. Restart and shut down are only
 //! sent after the in-menu confirmation step. `WINGLASS_POWER_DRY_RUN=1` logs the action to
 //! exit.log instead of running it (end-to-end checks never power the machine off).
 
@@ -13,6 +13,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 pub enum PowerAction {
     Lock,
     Sleep,
+    Hibernate,
     Restart,
     Shutdown,
 }
@@ -22,18 +23,18 @@ impl PowerAction {
         match raw {
             "lock" => Some(PowerAction::Lock),
             "sleep" => Some(PowerAction::Sleep),
+            "hibernate" => Some(PowerAction::Hibernate),
             "restart" => Some(PowerAction::Restart),
             "shutdown" => Some(PowerAction::Shutdown),
             _ => None,
         }
     }
 
-    /// `shutdown.exe` arguments (restart / shut down only). The normal session-end path runs, so
-    /// WM_QUERYENDSESSION restores the taskbar before Windows goes down.
-    fn shutdown_args(self) -> Option<[&'static str; 3]> {
+    fn shutdown_args(self) -> Option<&'static [&'static str]> {
         match self {
-            PowerAction::Restart => Some(["/r", "/t", "0"]),
-            PowerAction::Shutdown => Some(["/s", "/t", "0"]),
+            PowerAction::Restart => Some(&["/r", "/t", "0"]),
+            PowerAction::Shutdown => Some(&["/s", "/t", "0"]),
+            PowerAction::Hibernate => Some(&["/h"]),
             PowerAction::Lock | PowerAction::Sleep => None,
         }
     }
@@ -49,24 +50,28 @@ pub fn run(action: PowerAction) -> Result<(), String> {
         return Ok(());
     }
     if let Some(args) = action.shutdown_args() {
-        return Command::new("shutdown.exe")
+        let status = Command::new("shutdown.exe")
             .args(args)
             .creation_flags(CREATE_NO_WINDOW.0)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("shutdown.exe: {e}"));
+            .status()
+            .map_err(|e| format!("shutdown.exe: {e}"))?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(status.code().unwrap_or(1)).to_string())
+        };
     }
     unsafe {
         match action {
             PowerAction::Lock => LockWorkStation().map_err(|e| e.to_string()),
-            // Sleep (not hibernate), wake events allowed.
-            _ => {
+            PowerAction::Sleep => {
                 if SetSuspendState(false, false, false) {
                     Ok(())
                 } else {
                     Err("SetSuspendState failed".into())
                 }
             }
+            PowerAction::Restart | PowerAction::Shutdown | PowerAction::Hibernate => unreachable!("handled by shutdown.exe"),
         }
     }
 }
@@ -76,14 +81,15 @@ mod tests {
     use super::PowerAction;
 
     #[test]
-    fn only_known_actions_parse_and_only_restart_shutdown_use_shutdown_exe() {
+    fn known_actions_use_the_expected_power_commands() {
         assert_eq!(PowerAction::parse("lock"), Some(PowerAction::Lock));
         assert_eq!(PowerAction::parse("sleep"), Some(PowerAction::Sleep));
-        assert_eq!(PowerAction::parse("hibernate"), None);
+        assert_eq!(PowerAction::parse("hibernate"), Some(PowerAction::Hibernate));
         assert_eq!(PowerAction::parse("Shutdown"), None);
-        assert_eq!(PowerAction::Restart.shutdown_args(), Some(["/r", "/t", "0"]));
-        assert_eq!(PowerAction::Shutdown.shutdown_args(), Some(["/s", "/t", "0"]));
+        assert_eq!(PowerAction::Restart.shutdown_args(), Some(["/r", "/t", "0"].as_slice()));
+        assert_eq!(PowerAction::Shutdown.shutdown_args(), Some(["/s", "/t", "0"].as_slice()));
         assert_eq!(PowerAction::Lock.shutdown_args(), None);
         assert_eq!(PowerAction::Sleep.shutdown_args(), None);
+        assert_eq!(PowerAction::Hibernate.shutdown_args(), Some(["/h"].as_slice()));
     }
 }

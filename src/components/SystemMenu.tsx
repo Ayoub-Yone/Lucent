@@ -1,41 +1,41 @@
 // The Windows button at the far left of the dock, right against the app icons, and its menu laid out
-// like the Windows 11 Start menu in glass: app search on top, the WinGlass pins as an « Épinglé » grid,
-// option rows with liquid glass switches (network, Bluetooth, Mode Clear, Ambiance Musique, Do not
-// disturb) and Windows settings, and the user + power footer (lock, sleep, restart and shut down, the last two behind an
-// in-menu confirmation). Closes on an outside click or Escape.
+// like the Windows 11 Start menu in glass. It contains the Windows Start pinned-app grid, quick
+// controls, a Windows Settings gear and power controls. Closes on an outside click or Escape.
 
 import {
-  ArrowLeft,
   Bluetooth,
   ChevronRight,
-  LayoutGrid,
   EthernetPort,
   Lock,
   Moon,
   MoonStar,
   Music2,
   PanelsTopLeft,
+  Pin,
+  PinOff,
   Power,
   RotateCcw,
   Search,
   Settings,
   SlidersHorizontal,
+  SunMoon,
   User,
   Wifi,
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { AppIcon } from "./AppIcon";
+import { ContextMenu } from "./ContextMenu";
 import { LiquidGlassToggle } from "./LiquidGlassToggle";
 import { PanelBackdrop, type BackdropState } from "./PanelBackdrop";
 import { Popover, openSettings } from "./ui";
 import { useI18n } from "../i18n";
 import { patchSettings, useSettings } from "../lib/hooks";
-import { errorMessage, ipc } from "../lib/ipc";
+import { errorMessage, findStartPin, ipc } from "../lib/ipc";
 import { useRadios } from "../widgets/SystemWidgets";
 import { THEMES } from "../engine/ThemeEngine";
-import type { AppHit } from "../types/winglass";
+import type { AppHit, StartPin } from "../types/winglass";
 
 /** Icons share one stroke weight across the button and the menu. */
 const STROKE = 1.75;
@@ -43,10 +43,8 @@ const STROKE = 1.75;
 const RADIUS = 24;
 const PAD = 14;
 const INNER = RADIUS - PAD;
-/** Width of the Start-style menu (the native-options list keeps the same card). */
+/** Width of the Start-style menu. */
 const MENU_WIDTH = 540;
-/** Pinned grid: 6 columns x 2 rows, like the Windows 11 Start menu. */
-const PINNED_MAX = 12;
 
 const SURFACE: CSSProperties = {
   borderRadius: RADIUS,
@@ -58,7 +56,7 @@ const SURFACE: CSSProperties = {
   WebkitBackdropFilter: "blur(30px) saturate(170%)",
 };
 
-type PowerKind = "lock" | "sleep" | "restart" | "shutdown";
+type PowerKind = "lock" | "sleep" | "hibernate" | "restart" | "shutdown";
 
 /** Superellipse (n = 5) tile: Apple-style continuous-curvature corners instead of circular ones. */
 function squircle(x: number, y: number, s: number, n = 5, steps = 48): string {
@@ -115,7 +113,7 @@ export function WindowsGlyph({ size }: { size: number }) {
 }
 
 /** One app in the « Épinglé » grid / search results: icon over a two-line-max name, like Start. */
-function AppCell({ name, iconKey, onClick, active, testId }: { name: string; iconKey: string; onClick: () => void; active?: boolean; testId: string }) {
+function AppCell({ name, iconKey, onClick, onContextMenu, active, testId }: { name: string; iconKey: string; onClick: () => void; onContextMenu: (event: MouseEvent) => void; active?: boolean; testId: string }) {
   return (
     <button
       data-testid={testId}
@@ -124,6 +122,7 @@ function AppCell({ name, iconKey, onClick, active, testId }: { name: string; ico
       className="lb-row lb-focus flex min-w-0 flex-col items-center gap-1.5 border-none bg-transparent px-1 pb-1.5 pt-2.5"
       style={{ borderRadius: INNER, color: "var(--lb-text)" }}
       onClick={onClick}
+      onContextMenu={onContextMenu}
     >
       <AppIcon iconKey={iconKey} size={30} />
       <span className="line-clamp-2 w-full text-center text-[11px] leading-tight">{name}</span>
@@ -156,7 +155,7 @@ function OptionRow(props: { icon: LucideIcon; label: string; title: string; chec
   );
 }
 
-/** Footer icon button (WinGlass settings, native options, power). */
+/** Footer icon button (WinGlass settings, Windows Settings, power). */
 function FooterButton({ icon: Icon, label, onClick, testId, expanded }: { icon: LucideIcon; label: string; onClick: () => void; testId: string; expanded?: boolean }) {
   return (
     <button data-testid={testId} title={label} aria-label={label} aria-expanded={expanded} className="lb-icon-btn lb-focus h-9 w-9" style={{ borderRadius: INNER }} onClick={onClick}>
@@ -165,71 +164,23 @@ function FooterButton({ icon: Icon, label, onClick, testId, expanded }: { icon: 
   );
 }
 
-// shortcut: labels are the requested French strings, not i18n keys; move them to translations.ts if the menu must follow the UI language.
-const WINX: (readonly [string, string] | null)[] = [
-  ["apps", "Applications installées"],
-  ["power-options", "Options d'alimentation"],
-  ["eventvwr", "Observateur d'événements"],
-  ["system", "Système"],
-  ["devmgmt", "Gestionnaire de périphériques"],
-  ["network", "Connexions réseau"],
-  ["diskmgmt", "Gestion des disques"],
-  ["compmgmt", "Gestion de l'ordinateur"],
-  ["terminal", "Terminal"],
-  ["terminal-admin", "Terminal (administrateur)"],
-  null,
-  ["taskmgr", "Gestionnaire des tâches"],
-  ["settings", "Paramètres"],
-  ["explorer", "Explorateur de fichiers"],
-  ["search", "Rechercher"],
-  ["run", "Exécuter"],
-  null,
-];
-
-function WinxRow({ label, onClick, testId, chevron, expanded }: { label: string; onClick: () => void; testId: string; chevron?: boolean; expanded?: boolean }) {
-  return (
-    <button
-      data-testid={testId}
-      aria-expanded={expanded}
-      className="lb-row lb-focus flex w-full items-center gap-2.5 border-none bg-transparent px-2 py-[5px] text-left"
-      style={{ borderRadius: INNER }}
-      onClick={onClick}
-    >
-      <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{label}</span>
-      {chevron && <ChevronRight size={14} strokeWidth={STROKE} className="shrink-0 lb-faint" style={{ transform: expanded ? "rotate(90deg)" : undefined, transition: "transform 160ms ease" }} />}
-    </button>
-  );
-}
-
-const Separator = () => <div className="mx-1.5 my-1 h-px" style={{ background: "var(--lb-track)" }} />;
-
 function SystemMenuBody({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const settings = useSettings();
   const { state, toggle, busy, last } = useRadios();
   const [confirm, setConfirm] = useState<"restart" | "shutdown" | null>(null);
-  const [view, setView] = useState<"main" | "winx">("main");
-  const [powerOpen, setPowerOpen] = useState(false);
   const [powerMenu, setPowerMenu] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<AppHit[]>([]);
-  const [pinned, setPinned] = useState<{ name: string; path: string; iconKey: string }[]>([]);
+  const [pinned, setPinned] = useState<StartPin[] | null>(null);
+  const [pinError, setPinError] = useState("");
+  const [pinMenu, setPinMenu] = useState<{ x: number; y: number; target: string; pinned: boolean } | null>(null);
   const [userName, setUserName] = useState("");
-  const firstRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    // Start opens with the caret in the search box; the native-options list focuses its first row.
-    if (view === "main") searchRef.current?.focus({ preventScroll: true });
-    else firstRef.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
-  }, [view]);
-
-  useEffect(() => {
-    // Pins in their saved order (the dock lists them first), at most two rows.
-    void ipc
-      .listApps()
-      .then((apps) => setPinned(apps.flatMap((a) => (a.pinnedPath ? [{ name: a.name, path: a.pinnedPath, iconKey: a.iconKey }] : [])).slice(0, PINNED_MAX)))
-      .catch(() => undefined);
+    searchRef.current?.focus({ preventScroll: true });
+    void ipc.listStartPins().then(setPinned).catch((err) => setPinError(errorMessage(err)));
     void ipc.userDisplayName().then(setUserName).catch(() => undefined);
   }, []);
 
@@ -249,13 +200,6 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
       window.clearTimeout(timer);
     };
   }, [query]);
-
-  const winx = (id: string, label: string) => {
-    onClose();
-    ipc.openWinxItem(id).catch((err) => {
-      void ipc.pushToast({ id: `winx-${id}`, kind: "system", title: t("sysmenu.failed", { action: label }), subtitle: errorMessage(err) });
-    });
-  };
 
   const settingsPage = (uri: string) => {
     onClose();
@@ -278,64 +222,33 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
   const powerItems: { kind: PowerKind; icon: LucideIcon }[] = [
     { kind: "lock", icon: Lock },
     { kind: "sleep", icon: MoonStar },
+    { kind: "hibernate", icon: Moon },
     { kind: "restart", icon: RotateCcw },
     { kind: "shutdown", icon: Power },
   ];
-
-  if (view === "winx") {
-    return (
-      <div role="dialog" aria-label={t("sysmenu.winx")} data-testid="winx-menu" ref={firstRef}>
-        <button
-          data-testid="winx-back"
-          className="lb-row lb-focus flex w-full items-center gap-2 border-none bg-transparent px-2 py-1.5 text-left"
-          style={{ borderRadius: INNER }}
-          onClick={() => setView("main")}
-        >
-          <ArrowLeft size={15} strokeWidth={STROKE} className="shrink-0 lb-muted" />
-          <span className="text-[12px] font-semibold">{t("sysmenu.winx")}</span>
-        </button>
-        <Separator />
-        {WINX.map((item, i) => (item ? <WinxRow key={item[0]} testId={`winx-${item[0]}`} label={item[1]} onClick={() => winx(item[0], item[1])} /> : <Separator key={`sep-${i}`} />))}
-        <WinxRow testId="winx-power" label="Arrêter ou se déconnecter" chevron expanded={powerOpen} onClick={() => setPowerOpen((o) => !o)} />
-        {powerOpen && (
-          <div className="pl-3" role="group" aria-label="Arrêter ou se déconnecter">
-            {confirm ? (
-              <div data-testid="sysmenu-confirm" className="px-1.5 pb-1 pt-1.5" role="alertdialog" aria-label={t(`sysmenu.${confirm}`)}>
-                <div className="pb-2.5 text-[12px] leading-snug">{confirm === "restart" ? t("sysmenu.confirmRestart") : t("sysmenu.confirmShutdown")}</div>
-                <div className="flex items-center justify-end gap-3">
-                  <button className="lb-focus border-none bg-transparent px-1 py-1 text-[12px] lb-muted" onClick={() => setConfirm(null)} autoFocus>
-                    {t("sysmenu.cancel")}
-                  </button>
-                  <button
-                    data-testid="sysmenu-confirm-ok"
-                    className="lb-focus border-none px-3 py-1.5 text-[12px] font-semibold"
-                    style={{ borderRadius: INNER - 2, background: "var(--lb-red)", color: "#fff" }}
-                    onClick={() => power(confirm)}
-                  >
-                    {t(`sysmenu.${confirm}`)}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <WinxRow testId="winx-signout" label="Se déconnecter" onClick={() => winx("signout", "Se déconnecter")} />
-                <WinxRow testId="winx-sleep" label="Veille" onClick={() => power("sleep")} />
-                <WinxRow testId="winx-shutdown" label="Arrêter" onClick={() => setConfirm("shutdown")} />
-                <WinxRow testId="winx-restart" label="Redémarrer" onClick={() => setConfirm("restart")} />
-              </>
-            )}
-          </div>
-        )}
-        <WinxRow testId="winx-desktop" label="Bureau" onClick={() => winx("desktop", "Bureau")} />
-      </div>
-    );
-  }
 
   const launch = (path: string) => {
     onClose();
     ipc.launchApp(path).catch((err) => void ipc.pushToast({ id: `launch-${path}`, kind: "system", title: t("sysmenu.failed", { action: path }), subtitle: errorMessage(err) }));
   };
   const hits = query.trim() ? results : null;
+  const openPinMenu = (event: MouseEvent, target: string) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!pinned) return;
+    const pin = findStartPin(pinned, target);
+    setPinMenu({ x: event.clientX, y: event.clientY, target: pin?.target ?? target, pinned: !!pin });
+  };
+  const changePin = async () => {
+    if (!pinMenu) return;
+    setPinError("");
+    try {
+      await (pinMenu.pinned ? ipc.unpinApp(pinMenu.target) : ipc.pinApp(pinMenu.target));
+      setPinned(await ipc.listStartPins());
+    } catch (err) {
+      setPinError(errorMessage(err));
+    }
+  };
 
   return (
     <div role="dialog" aria-label={t("sysmenu.title")} data-testid="system-menu" className="relative">
@@ -366,14 +279,18 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
       <div className="flex items-baseline px-2 pb-1 pt-4">
         <span className="flex-1 text-[13px] font-semibold">{hits ? t("sysmenu.results") : t("sysmenu.pinned")}</span>
       </div>
-      <div className="grid min-h-[150px] grid-cols-6 content-start gap-1" role="list">
+      <div className="grid h-[150px] grid-cols-6 content-start gap-1 overflow-y-auto" role="list">
         {hits
-          ? hits.slice(0, PINNED_MAX).map((hit, i) => <AppCell key={hit.path} testId="sysmenu-hit" name={hit.name} iconKey={hit.path} active={i === 0} onClick={() => launch(hit.path)} />)
-          : pinned.map((app) => <AppCell key={app.path} testId="sysmenu-pin" name={app.name} iconKey={app.iconKey} onClick={() => launch(app.path)} />)}
-        {(hits ? hits.length === 0 : pinned.length === 0) && (
-          <div className="col-span-6 px-2 py-6 text-center text-[12px] lb-muted">{hits ? t("search.noResults") : t("sysmenu.noPins")}</div>
+          ? hits.map((hit, i) => <AppCell key={hit.path} testId="sysmenu-hit" name={hit.name} iconKey={hit.path} active={i === 0} onClick={() => launch(hit.path)} onContextMenu={(e) => openPinMenu(e, hit.path)} />)
+          : pinned?.map((app) => <AppCell key={app.target} testId="sysmenu-pin" name={app.name} iconKey={app.iconKey} onClick={() => launch(app.target)} onContextMenu={(e) => openPinMenu(e, app.target)} />)}
+        {!(hits ?? pinned)?.length && !pinError && (
+          <div className="col-span-6 px-2 py-6 text-center text-[12px] lb-muted">{hits ? t("search.noResults") : pinned ? t("sysmenu.noPins") : t("common.loading")}</div>
         )}
       </div>
+      {pinError && <p role="alert" className="text-[12px] lb-muted">{pinError}</p>}
+      {pinMenu && <ContextMenu x={pinMenu.x} y={pinMenu.y} preferUp={settings?.position === "bottom"} onClose={() => setPinMenu(null)} items={[
+        { id: "pin", icon: pinMenu.pinned ? PinOff : Pin, label: t(pinMenu.pinned ? "apps.unpin" : "apps.pin"), onSelect: () => void changePin() },
+      ]} />}
 
       {/* Options, each with the liquid glass switch (two columns, so the menu still fits above the dock). */}
       <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label={t("sysmenu.appearance")}>
@@ -394,7 +311,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         <OptionRow testId="sysmenu-clear" icon={PanelsTopLeft} label={t("sysmenu.clear")} title={t("sysmenu.clearHint")} checked={settings?.clearMode ?? false} onClick={() => void patchSettings((x) => ({ ...x, clearMode: !x.clearMode }))} />
         <OptionRow testId="sysmenu-ambiance" icon={Music2} label={t("sysmenu.ambiance")} title={t("sysmenu.ambianceHint")} checked={settings?.musicAmbiance ?? false} onClick={() => void patchSettings((x) => ({ ...x, musicAmbiance: !x.musicAmbiance }))} />
         <OptionRow testId="sysmenu-dnd" icon={Moon} label={t("sysmenu.dnd")} title={t("sysmenu.dndHint")} checked={settings?.doNotDisturb ?? false} onClick={() => void patchSettings((x) => ({ ...x, doNotDisturb: !x.doNotDisturb }))} />
-        <OptionRow testId="sysmenu-windows-settings" icon={Settings} label={t("sysmenu.windowsSettings")} title={t("sysmenu.windowsSettings")} onClick={() => settingsPage("ms-settings:")} />
+        <OptionRow testId="sysmenu-night-light" icon={SunMoon} label={t("sysmenu.nightLight")} title={t("sysmenu.nightLightHint")} onClick={() => settingsPage("ms-settings:nightlight")} />
       </div>
 
       {/* Footer band, as on Start: the user on the left, settings and power on the right. */}
@@ -413,7 +330,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         </button>
         <span className="flex-1" />
         <FooterButton testId="sysmenu-winglass-settings" icon={SlidersHorizontal} label={t("sysmenu.winglassSettings")} onClick={() => { onClose(); openSettings("general"); }} />
-        <FooterButton testId="sysmenu-winx" icon={LayoutGrid} label={t("sysmenu.winx")} onClick={() => setView("winx")} />
+        <FooterButton testId="sysmenu-windows-settings" icon={Settings} label={t("sysmenu.windowsSettings")} onClick={() => settingsPage("ms-settings:")} />
         <FooterButton testId="sysmenu-power" icon={Power} label={t("sysmenu.power")} expanded={powerMenu} onClick={() => { setPowerMenu((o) => !o); setConfirm(null); }} />
       </div>
 
@@ -524,7 +441,7 @@ export function WindowsButton() {
       >
         <WindowsGlyph size={18} />
       </button>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={MENU_WIDTH} surface={SURFACE} testId="system-menu-popover">
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={MENU_WIDTH} surface={SURFACE} scrollToFit testId="system-menu-popover">
         {glass && <MenuGlass />}
         <div className="relative">
           <SystemMenuBody onClose={() => setOpen(false)} />

@@ -359,8 +359,9 @@ export function Popover(props: {
   /** Custom surface: no default menu background / padding (the caller styles it). */
   surface?: CSSProperties;
   testId?: string;
+  scrollToFit?: boolean;
 }) {
-  const { anchor, open, onClose, width, children, surface, testId } = props;
+  const { anchor, open, onClose, width, children, surface, testId, scrollToFit } = props;
   const position = useHub((s) => s.position);
   const ref = useRef<HTMLDivElement | null>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
@@ -399,6 +400,12 @@ export function Popover(props: {
         : position === "bottom"
           ? { left, bottom: window.innerHeight - r.top + 10, width }
           : { left, top: r.bottom + 10, width };
+      if (scrollToFit) {
+        const available = side ? window.innerHeight - 16
+          : position === "bottom" ? r.top - 18 : window.innerHeight - r.bottom - 18;
+        next.maxHeight = Math.max(0, available);
+        next.overflowY = "auto";
+      }
       // Scrolling inside the card lands here too: re-render only when the card really has to move.
       const key = JSON.stringify(next);
       if (key === placed) return;
@@ -420,7 +427,7 @@ export function Popover(props: {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, anchor, width, position, mounted]);
+  }, [open, anchor, width, position, mounted, scrollToFit]);
 
   useEffect(() => {
     if (!open) return;

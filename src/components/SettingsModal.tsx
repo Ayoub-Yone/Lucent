@@ -46,7 +46,7 @@ import { broadcast, errorMessage, ipc, subscribe } from "../lib/ipc";
 import { useAmbientColors } from "../lib/useAmbient";
 import { CitySearch } from "../widgets/WeatherWidget";
 import { PRAYER_METHODS, PrayerAlertControls, PrayerPlacePicker } from "../widgets/PrayerTimesWidget";
-import type { AccountStatus, AutomationSettings, Language, ProviderId, Settings, TaskbarMode } from "../types/winglass";
+import type { AccountStatus, AutomationSettings, Language, ProviderId, Settings, TaskbarMode, TimeFormat } from "../types/winglass";
 
 type Tab = "general" | "appearance" | "widgets" | "calendar" | "accounts" | "integrations" | "automations" | "advanced";
 
@@ -87,6 +87,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "general", label: "settings.ecoMode", hint: "settings.ecoModeHint" },
   { tab: "widgets", label: "settings.addWidgets", hint: "settings.addWidgetsDesc" },
   { tab: "general", label: "settings.language" },
+  { tab: "general", label: "settings.timeFormat" },
   { tab: "general", label: "settings.supportLabel", hint: "settings.supportHint" },
   { tab: "appearance", label: "settings.glassStyle" },
   { tab: "appearance", label: "settings.surface" },
@@ -397,6 +398,17 @@ function GeneralTab({ s }: { s: Settings }) {
             ))}
           </select>
         </div>
+        <Row label={t("settings.timeFormat")} hint={t("settings.timeFormatHint")}>
+          <Segmented<TimeFormat>
+            value={s.timeFormat ?? "auto"}
+            options={[
+              { value: "auto", label: t("settings.timeFormat.auto") },
+              { value: "24h", label: t("settings.timeFormat.24h") },
+              { value: "12h", label: t("settings.timeFormat.12h") },
+            ]}
+            onChange={(timeFormat) => update((x) => ({ ...x, timeFormat }))}
+          />
+        </Row>
       </Section>
       <Section title={t("settings.support")}>
         <Row label={t("settings.supportLabel")} hint={t("settings.supportHint")}>

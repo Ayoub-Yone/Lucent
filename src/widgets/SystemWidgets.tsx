@@ -372,7 +372,7 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
   const values = history.map(spec.value).filter((v): v is number => v !== null);
   const max = last && spec.max ? spec.max(last) : undefined;
   const flyout = hasFlyout && (
-    <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={400} testId="system-monitor-flyout">
+    <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={400} scrollToFit testId="system-monitor-flyout">
       <SystemMonitorPanel history={history} open={open} />
     </Popover>
   );
@@ -485,7 +485,7 @@ function TopAppsWidget({ span, kind }: WidgetProps & { kind: "cpu" | "ram" }) {
           )}
         </div>
       </WidgetCard>
-      <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={400} testId="system-monitor-flyout">
+      <Popover anchor={cardRef} open={open} onClose={() => setOpen(false)} width={400} scrollToFit testId="system-monitor-flyout">
         <SystemMonitorPanel history={history} open={open} />
       </Popover>
     </>
