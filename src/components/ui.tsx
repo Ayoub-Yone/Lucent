@@ -404,7 +404,7 @@ export function Popover(props: {
         : position === "bottom"
           ? { left, bottom: window.innerHeight - r.top + 10, width: fittedWidth }
           : { left, top: r.bottom + 10, width: fittedWidth };
-      if (scrollToFit) {
+      if (scrollToFit || !side) {
         const available = side ? window.innerHeight - 16
           : position === "bottom" ? r.top - 18 : window.innerHeight - r.bottom - 18;
         next.maxHeight = Math.max(0, available);

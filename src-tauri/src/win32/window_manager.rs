@@ -1526,6 +1526,22 @@ mod tests {
         assert!(!should_hide_for(Some(&elsewhere), MON, true));
     }
 
+    /// Issue #3: a *maximized* browser whose video goes fullscreen stays zoomed but drops its caption
+    /// and frame (values measured on Edge 2026-12-02). Before v1.0.2 every zoomed window kept the dock up.
+    #[test]
+    fn maximized_browser_entering_video_fullscreen_hides_the_dock() {
+        let maximized = ForegroundInfo {
+            zoomed: true,
+            has_caption: true,
+            has_thick_frame: true,
+            ..fg("Chrome_WidgetWin_1", RECT { left: -8, top: -8, right: 1928, bottom: 1088 })
+        };
+        assert!(!should_hide_for(Some(&maximized), MON, false));
+        let video = ForegroundInfo { zoomed: true, ..fg("Chrome_WidgetWin_1", MON) };
+        assert!(should_hide_for(Some(&video), MON, true));
+        assert!(should_hide_for(Some(&video), MON, false));
+    }
+
     /// Real Win32 inspection path: a borderless popup covering the monitor is detected as
     /// fullscreen, a captioned window of the same size is not. The windows are never shown.
     #[test]

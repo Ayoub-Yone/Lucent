@@ -68,6 +68,8 @@ pub(crate) struct RawWindow {
     pub hwnd: HWND,
     pub title: String,
     pub exe: String,
+    /// AUMID of a packaged (Store / MSIX) process: its exe carries no usable icon, the AppsFolder entry does.
+    pub aumid: Option<String>,
 }
 
 /// One application pinned in the Windows Start menu.
@@ -300,12 +302,35 @@ unsafe extern "system" fn enum_child_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 }
 
 /// UWP apps are hosted by ApplicationFrameHost.exe; the real process owns a child CoreWindow.
-fn resolve_uwp_exe(hwnd: HWND, host_pid: u32) -> Option<String> {
+fn resolve_uwp_pid(hwnd: HWND, host_pid: u32) -> Option<u32> {
     let mut state: (u32, Option<u32>) = (host_pid, None);
     unsafe {
         let _ = EnumChildWindows(Some(hwnd), Some(enum_child_proc), LPARAM(&mut state as *mut _ as isize));
     }
-    state.1.and_then(process_image_path)
+    state.1
+}
+
+/// Application User Model ID of a packaged process (None for classic desktop apps). Windows 8+.
+fn process_aumid(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut len = 0u32;
+        let first = GetApplicationUserModelId(handle, &mut len, None);
+        let out = if first == ERROR_INSUFFICIENT_BUFFER && len > 0 {
+            let mut buf = vec![0u16; len as usize];
+            if GetApplicationUserModelId(handle, &mut len, Some(windows::core::PWSTR(buf.as_mut_ptr()))).is_ok() {
+                Some(from_wide(&buf))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = CloseHandle(handle);
+        out.filter(|s| !s.is_empty())
+    }
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -317,13 +342,17 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     if pid == unsafe { GetCurrentProcessId() } {
         return BOOL(1);
     }
+    let mut pid = pid;
     let mut exe = process_image_path(pid).unwrap_or_default();
     if exe.to_ascii_lowercase().ends_with("applicationframehost.exe") {
-        if let Some(real) = resolve_uwp_exe(hwnd, pid) {
-            exe = real;
+        if let Some(real_pid) = resolve_uwp_pid(hwnd, pid) {
+            if let Some(real) = process_image_path(real_pid) {
+                exe = real;
+                pid = real_pid;
+            }
         }
     }
-    out.push(RawWindow { hwnd, title: window_title(hwnd), exe });
+    out.push(RawWindow { hwnd, title: window_title(hwnd), exe, aumid: process_aumid(pid) });
     BOOL(1)
 }
 
@@ -481,7 +510,11 @@ pub fn list_apps() -> Vec<AppEntry> {
             id: key,
             name: display_name(&first.exe, &first.title),
             exe_path: if first.exe.is_empty() { None } else { Some(first.exe.clone()) },
-            icon_key: if first.exe.is_empty() { format!("hwnd:{}", first.hwnd.0 as i64) } else { first.exe.clone() },
+            icon_key: match (&first.aumid, first.exe.is_empty()) {
+                (Some(aumid), _) => format!("{}{aumid}", super::app_search::APPS_FOLDER_PREFIX),
+                (None, true) => format!("hwnd:{}", first.hwnd.0 as i64),
+                (None, false) => first.exe.clone(),
+            },
             windows,
             is_active,
         });
@@ -1085,5 +1118,24 @@ mod tests {
         assert!(exe.to_ascii_lowercase().ends_with(r"\system32\taskmgr.exe"), "{exe}");
         assert_eq!(known_folder_exe("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), None);
         assert_eq!(known_folder_exe(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\drivers"), None);
+    }
+}
+
+#[cfg(test)]
+mod aumid_tests {
+    /// Hand check: open Calculator / Photos first. `cargo test --lib live_packaged_aumid -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_packaged_aumid() {
+        let wins = super::enumerate_windows();
+        for w in &wins {
+            println!("{:<40} {:?}", w.exe.rsplit('\\').next().unwrap_or(""), w.aumid);
+        }
+        assert!(wins.iter().any(|w| w.aumid.is_some()), "no packaged window open");
+    }
+
+    #[test]
+    fn desktop_process_has_no_aumid() {
+        assert_eq!(super::process_aumid(std::process::id()), None);
     }
 }
