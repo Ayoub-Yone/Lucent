@@ -4,7 +4,7 @@
 // day's agenda on the right with a calendar filter and a quick-add bar.
 
 import { CalendarDays, ChevronLeft, ChevronRight, Filter, Plus, Trash2, X } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Popover, WidgetCard, openSettings } from "../components/ui";
 import { useI18n } from "../i18n";
 import {
@@ -195,9 +195,9 @@ function MonthCalendar(props: { events: CalendarEvent[]; configured: boolean; no
   };
 
   return (
-    <div className="flex gap-3" data-testid="calendar-month">
+    <div className="flex gap-3 max-[520px]:flex-col" data-testid="calendar-month">
       {/* ------------------------------------------------ month grid */}
-      <div className="flex w-[292px] shrink-0 flex-col gap-2">
+      <div className="flex w-[292px] max-w-full shrink-0 flex-col gap-2">
         <div className="flex items-center gap-2 px-0.5">
           <div className="min-w-0 flex-1 truncate text-[14px] font-bold capitalize" aria-live="polite">
             {formatMonthYear(month)}
@@ -387,6 +387,20 @@ function openEvent(event: CalendarEvent) {
   void ipc.openTarget(event.url ?? "calendar-app");
 }
 
+export function CalendarPopover({ anchor, open, onClose, now }: {
+  anchor: RefObject<HTMLElement | null>;
+  open: boolean;
+  onClose: () => void;
+  now: Date;
+}) {
+  const view = useProvider<CalendarData>("calendar");
+  return (
+    <Popover anchor={anchor} open={open} onClose={onClose} width={640} scrollToFit testId="calendar-popover">
+      <MonthCalendar events={view.data?.events ?? []} configured={Boolean(view.data)} now={now} onClose={onClose} />
+    </Popover>
+  );
+}
+
 export function CalendarWidget({ span }: WidgetProps) {
   const { t } = useI18n();
   const view = useProvider<CalendarData>("calendar");
@@ -451,9 +465,7 @@ export function CalendarWidget({ span }: WidgetProps) {
         <DayBadge now={now} />
         {body}
       </WidgetCard>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={640} testId="calendar-popover">
-        <MonthCalendar events={view.data?.events ?? []} configured={Boolean(view.data)} now={now} onClose={() => setOpen(false)} />
-      </Popover>
+      <CalendarPopover anchor={ref} open={open} onClose={() => setOpen(false)} now={now} />
     </>
   );
 }

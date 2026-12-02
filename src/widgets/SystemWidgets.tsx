@@ -403,7 +403,12 @@ function HardwareMetricWidget(props: WidgetProps & { metric: keyof typeof METRIC
       <div className={`flex min-w-0 items-center gap-2 ${span === "1x1" ? "" : "w-full"}`}>
         <Icon size={16} className="shrink-0" style={{ color: last?.networkType === "disconnected" && network ? "var(--lb-red)" : spec.color }} />
         <div className="min-w-0 leading-tight">
-          <div className="truncate font-semibold tabular-nums">{last ? spec.format(last, t) : "—"}</div>
+          <div
+            className="truncate font-semibold tabular-nums"
+            style={span === "1x1" && (metric === "cpu" || metric === "gpu") ? { width: "calc(3ch + 1.3em)", textAlign: "right" } : undefined}
+          >
+            {last ? spec.format(last, t) : "—"}
+          </div>
           {/* 1x1 capsules hug icon + value; the label stays in the tooltip. */}
           {metric !== "network" && span !== "1x1" && (
             <div className="truncate lb-muted" style={{ fontSize: "var(--lb-small)" }}>

@@ -199,6 +199,7 @@ pub struct Settings {
     /// « Mode économie (PC peu puissant) »: live glass at 15 fps, slower hardware sampling. A missing
     /// value (fresh install or an older settings document) starts on when the PC is low-end.
     pub eco_mode: bool,
+    pub show_in_capture: bool,
     pub accent: String,
     /// UI language: "fr" (default) | "en" | "es" | "de" | "pt" | "it" | "ru" | "tr" | "ar" | "ja" | "ko" | "zh".
     pub language: String,
@@ -250,6 +251,7 @@ impl Default for Settings {
             // « Lancer au démarrage de Windows » is on for a fresh install.
             launch_at_login: true,
             eco_mode: crate::win32::os::low_end_pc(),
+            show_in_capture: false,
             accent: "#0A84FF".into(),
             language: "fr".into(),
             time_format: "auto".into(),
@@ -343,7 +345,7 @@ impl Settings {
 
     /// The liquid-glass backdrop is captured only while the bar itself is drawn: Mode Clear removes it.
     pub fn uses_glass_capture(&self) -> bool {
-        matches!(self.theme.as_str(), "liquid-glass" | "matte-glass") && !self.clear_mode
+        matches!(self.theme.as_str(), "liquid-glass" | "matte-glass") && !self.clear_mode && !self.show_in_capture
     }
 
     /// Dock bar height in logical pixels for the size preset.
@@ -362,7 +364,7 @@ mod tests {
     use super::{DEFAULT_FROST_LEVEL, SCHEMA, Settings};
 
     #[test]
-    fn first_launch_is_french_matte_live_glass_with_hidden_taskbar() {
+    fn first_launch_uses_live_glass_with_hidden_taskbar() {
         let s = Settings::default();
         assert_eq!(s.language, "fr");
         assert_eq!(s.theme, "liquid-glass");
@@ -370,6 +372,14 @@ mod tests {
         assert!(s.launch_at_login);
         assert_eq!(s.taskbar_mode, "completely_hidden");
         assert_eq!(s.position, "bottom");
+        assert!(!s.show_in_capture);
+        assert!(s.uses_glass_capture());
+    }
+
+    #[test]
+    fn capture_compatibility_uses_frosted_glass() {
+        let (settings, _) = Settings::parse(r#"{"theme":"liquid-glass","showInCapture":true}"#);
+        assert!(!settings.uses_glass_capture());
     }
 
     #[test]

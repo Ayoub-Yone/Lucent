@@ -32,7 +32,7 @@ Get-FileHash .\WinGlass_*_x64-setup.exe -Algorithm SHA256
 
 - **Ctrl + Alt + Shift + R** restores the Windows taskbar at any time (also: right-click the dock › "Restore and quit").
 - **Hide the dock automatically** (Settings › Dock): the bar hides when the cursor moves away and comes back at the bottom edge of any screen.
-- Automatic updates: the app checks GitHub Releases for new versions (no other data is sent).
+- This fork is updated by installing a newer local build.
 - No telemetry. Your data stays in `%APPDATA%\winglass`.
 - The app's interface is in English, French and 10 other languages (Settings › General).
 
@@ -66,10 +66,9 @@ An unsigned NSIS installer is sometimes flagged by one or two antivirus heuristi
 | Registry `NotifyIconSettings` / `TrayNotify\IconStreams` | List the hidden notification-area icons. | When the ^ chevron opens |
 | SetupAPI, `DeviceIoControl` (disk number), `CM_Request_Device_EjectW` | List USB sticks and drives, "Safely remove hardware". Nothing is forced: a drive in use is refused. | Only with the Eject USB widget |
 
-WinGlass never reads or writes another process's memory, injects no code and creates no remote threads. Network: GitHub Releases (updates) and the services you configure (Open-Meteo weather by default). No telemetry.
+WinGlass never reads or writes another process's memory, injects no code and creates no remote threads. It uses the network for configured services, including Open-Meteo weather by default. No telemetry.
 
 ## Code signing policy
 
 Installers are normally built by GitHub Actions from this public repository (`.github/workflows/release.yml`). When an installer is rebuilt outside that workflow, the release notes give the source commit and the SHA-256 hash of each file.
-Automatic updates are signed with a dedicated key. Only the maintainer, Ayoub-Yone, approves published versions.
 WinGlass collects no personal data.

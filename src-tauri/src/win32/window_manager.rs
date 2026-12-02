@@ -37,6 +37,7 @@ use crate::i18n::{Lang, Text, tr};
 
 /// Logical px reserved above (bottom dock) or below (top dock) the pill for popovers & menus.
 pub const POPOVER_SPACE: f64 = 470.0;
+const HORIZONTAL_POPOVER_SPACE: f64 = 565.0;
 pub const EDGE_MARGIN: f64 = 10.0;
 pub const TOAST_GAP: f64 = 12.0;
 pub const TOAST_WIDTH: f64 = 440.0;
@@ -112,7 +113,7 @@ pub fn dock_geometry(monitor: MonitorRect, work_width: u32, scale: f64, dock_hei
         return MonitorRect { x: x.round() as i32, y: y.round() as i32, width: width as u32, height: height as u32 };
     }
     let width = (work_width as f64 * MAX_WIDTH_RATIO).round();
-    let height = ((POPOVER_SPACE + dock_height + EDGE_MARGIN) * scale).round();
+    let height = ((HORIZONTAL_POPOVER_SPACE + dock_height + EDGE_MARGIN) * scale).round().min(f64::from(monitor.height));
     let x = monitor.x as f64 + (monitor.width as f64 - width) / 2.0;
     let y = match edge {
         DockEdge::Top => monitor.y as f64,
@@ -706,6 +707,9 @@ pub fn mark_overlay_ready(app: &AppHandle, label: &str) {
     }
     if let Some(window) = app.get_webview_window(label) {
         show_no_activate(&window);
+        if label == "dock" {
+            super::sentinel::enable_start_key();
+        }
     }
 }
 
@@ -722,6 +726,31 @@ pub fn show_no_activate(window: &WebviewWindow) {
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
+}
+
+/// Give the Start search field keyboard focus after a system-wide Win key press.
+pub fn focus_for_start(dock: &WebviewWindow) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+
+    show_no_activate(dock);
+    if let Ok(raw) = dock.hwnd() {
+        let hwnd = HWND(raw.0 as _);
+        unsafe {
+            if !SetForegroundWindow(hwnd).as_bool() {
+                let foreground = GetForegroundWindow();
+                let foreground_thread = GetWindowThreadProcessId(foreground, None);
+                let current_thread = GetCurrentThreadId();
+                if foreground_thread != 0 && current_thread != foreground_thread
+                    && AttachThreadInput(current_thread, foreground_thread, true).as_bool()
+                {
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = AttachThreadInput(current_thread, foreground_thread, false);
+                }
+            }
+        }
+    }
+    let _ = dock.set_focus();
 }
 
 /// Hide an overlay window (fullscreen app in front). The only code path that hides the dock.
@@ -1373,7 +1402,7 @@ mod tests {
     #[test]
     fn size_presets_resize_the_dock_window() {
         // xs 34 / small 40 / medium 48 / large 58 logical px of pill + popover space + edge margin.
-        for (dock_h, expected) in [(34.0, 514), (40.0, 520), (48.0, 528), (58.0, 538)] {
+        for (dock_h, expected) in [(34.0, 609), (40.0, 615), (48.0, 623), (58.0, 633)] {
             let bottom = dock_geometry(FHD, 1920, 1.0, dock_h, DockEdge::Bottom);
             assert_eq!(bottom.height, expected);
             assert_eq!(bottom.width, 1843);
@@ -1389,11 +1418,11 @@ mod tests {
         let top = dock_geometry(FHD, 1920, 1.0, 58.0, DockEdge::Top);
         let bottom = dock_geometry(FHD, 1920, 1.0, 58.0, DockEdge::Bottom);
         assert_eq!(top.y, 0);
-        assert_eq!(bottom.y, 1080 - 538);
+        assert_eq!(bottom.y, 1080 - 633);
         // Secondary monitor to the left, 150% scaling.
         let second = MonitorRect { x: -2560, y: 200, width: 2560, height: 1440 };
         let g = dock_geometry(second, 2560, 1.5, 58.0, DockEdge::Top);
-        assert_eq!((g.y, g.height), (200, 807));
+        assert_eq!((g.y, g.height), (200, 950));
         assert!(g.x >= -2560 && g.x + g.width as i32 <= 0);
     }
 

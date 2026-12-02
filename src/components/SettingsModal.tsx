@@ -85,6 +85,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "general", label: "settings.macosWindowAnimation", hint: "settings.macosWindowAnimationHint" },
   { tab: "general", label: "settings.launchAtLogin" },
   { tab: "general", label: "settings.ecoMode", hint: "settings.ecoModeHint" },
+  { tab: "general", label: "settings.showInCapture", hint: "settings.showInCaptureHint" },
   { tab: "widgets", label: "settings.addWidgets", hint: "settings.addWidgetsDesc" },
   { tab: "general", label: "settings.language" },
   { tab: "general", label: "settings.timeFormat" },
@@ -374,6 +375,9 @@ function GeneralTab({ s }: { s: Settings }) {
         <Row label={t("settings.ecoMode")} hint={t("settings.ecoModeHint")}>
           <Toggle label={t("settings.ecoMode")} checked={s.ecoMode} onChange={(v) => update((x) => ({ ...x, ecoMode: v }))} />
         </Row>
+        <Row label={t("settings.showInCapture")} hint={t("settings.showInCaptureHint")}>
+          <Toggle label={t("settings.showInCapture")} checked={s.showInCapture ?? false} onChange={(v) => update((x) => ({ ...x, showInCapture: v }))} />
+        </Row>
       </Section>
       <Section span={1} title={t("settings.taskbar")} description={t("settings.taskbarDesc")}>
         <div className="pt-1">
@@ -383,7 +387,7 @@ function GeneralTab({ s }: { s: Settings }) {
           {s.taskbarMode === "completely_hidden" ? t("settings.taskbar.hintHidden") : s.taskbarMode === "auto_hide" ? t("settings.taskbar.hintAutoHide") : t("settings.taskbar.hintKeep")}
         </p>
       </Section>
-      <Section span={1} title={t("settings.language")} description={t("settings.languageHint")}>
+      <Section title={t("settings.language")} description={t("settings.languageHint")}>
         <div className="pt-1">
           {/* ponytail: native select (7 languages no longer fit a segmented pill); swap for a glass listbox if the OS dropdown clashes. */}
           <select

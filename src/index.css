@@ -610,13 +610,16 @@ html[data-hidden="true"] *::after {
   cursor: default;
 }
 
-/* Seek bar on the media tile's bottom edge: a 3 px line in a 9 px hit strip, 5 px on hover. */
+.lb-card:has(> .lb-seek) {
+  padding-bottom: 8px;
+}
+
+/* Keep the seek track within the straight part of the media tile. */
 .lb-seek {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 0;
-  height: 9px;
+  inset-inline: var(--lb-card-radius);
+  bottom: 2px;
+  height: 7px;
   display: flex;
   align-items: center;
   border-radius: 999px;
@@ -1226,12 +1229,17 @@ html[data-preview="on"] .lb-mag-label {
 
 /* Start menu glass (SystemMenu `MenuGlass`): the captured desktop behind the card, frosted like Windows'
    acrylic but clearer, with a top sheen and a smoke veil scaled by the desktop's luminance (--g-dim /
-   --g-veil from PanelBackdrop) so white type holds on any wallpaper. Hidden until a frame is live. */
+   --g-veil from PanelBackdrop) so white type holds on any wallpaper. */
 .lb-menu-glass {
+  background: rgb(28 30 36 / 0.96);
+}
+.lb-menu-glass > canvas,
+.lb-menu-glass-veil {
   opacity: 0;
   transition: opacity 220ms ease;
 }
-.lb-menu-glass[data-state="live"] {
+.lb-menu-glass[data-state="live"] > canvas,
+.lb-menu-glass[data-state="live"] > .lb-menu-glass-veil {
   opacity: 1;
 }
 .lb-menu-glass > canvas {

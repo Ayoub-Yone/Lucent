@@ -36,7 +36,8 @@ function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSPro
     const r = row.getBoundingClientRect();
     const width = menuWidth(item.submenu, 190);
     const height = item.submenu.length * 30 + 12;
-    const left = r.right + width + 4 > window.innerWidth ? r.left - width - 4 : r.right + 4;
+    const side = r.right + width + 4 > window.innerWidth ? r.left - width - 4 : r.right + 4;
+    const left = Math.max(8, Math.min(side, window.innerWidth - width - 8));
     const top = Math.min(Math.max(8, r.top - 6), window.innerHeight - height - 8);
     setSubStyle({ left, top, width });
     setOpenSub(item.id);
@@ -82,7 +83,7 @@ function MenuList(props: { items: MenuItem[]; onClose: () => void; style: CSSPro
               <span className="flex w-4 shrink-0 justify-center">
                 {item.checked ? <Check size={13} /> : item.icon ? <item.icon size={14} className="opacity-80" /> : null}
               </span>
-              <span className="flex-1 truncate" title={item.label}>{item.label}</span>
+              <span className="min-w-0 flex-1 truncate" title={item.label}>{item.label}</span>
               {item.submenu && <ChevronRight size={13} className="opacity-60" />}
             </button>
           </div>

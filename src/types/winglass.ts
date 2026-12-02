@@ -112,6 +112,7 @@ export interface Settings {
   launchAtLogin: boolean;
   /** « Mode économie (PC peu puissant) »: glass at 15 fps, slower hardware sampling. On by default on a low-end PC. */
   ecoMode: boolean;
+  showInCapture?: boolean;
   accent: string;
   language: Language;
   timeFormat: TimeFormat;
@@ -389,7 +390,6 @@ export interface AppEntry {
   name: string;
   exePath: string | null;
   iconKey: string;
-  pinnedPath: string | null;
   windows: AppWindow[];
   isActive: boolean;
 }

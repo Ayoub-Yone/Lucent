@@ -36,7 +36,7 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_Window
 chrono-tz = "0.10.4"
 windows-core = "0.62.2"
 tauri-plugin-notification = "2"
-tauri-plugin-updater = "2"
+win-nightlight-lib = "0.5.0"
 
 
 # Standard size profile (https://tauri.app/concept/size/#cargo-configuration): no packer, no custom

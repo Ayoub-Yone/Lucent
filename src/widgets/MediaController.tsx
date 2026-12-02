@@ -390,14 +390,14 @@ export function MediaController({ span }: WidgetProps) {
   const playButton = (
     <button
       className="lb-icon-btn pointer-events-auto shrink-0"
-      style={{ width: 28, height: 28, background: "var(--lb-accent)", color: "#fff" }}
+      style={{ width: 20, height: 20, background: "var(--lb-accent)", color: "#fff" }}
       onClick={(e) => {
         e.stopPropagation();
         run("toggle");
       }}
       aria-label={playing ? t("common.pause") : t("common.play")}
     >
-      {playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="translate-x-[1px]" />}
+      {playing ? <Pause size={11} fill="currentColor" /> : <Play size={11} fill="currentColor" className="translate-x-[1px]" />}
     </button>
   );
 
@@ -407,7 +407,7 @@ export function MediaController({ span }: WidgetProps) {
     <>
       {span !== "1x1" && (
         <button
-          className="lb-icon-btn pointer-events-auto h-6 w-6 shrink-0"
+          className="lb-icon-btn pointer-events-auto h-[18px] w-[18px] shrink-0"
           disabled={!media.canPrevious}
           onClick={(e) => {
             e.stopPropagation();
@@ -415,13 +415,13 @@ export function MediaController({ span }: WidgetProps) {
           }}
           aria-label={t("common.previous")}
         >
-          <SkipBack size={13} fill="currentColor" />
+          <SkipBack size={11} fill="currentColor" />
         </button>
       )}
       {playButton}
       {span !== "1x1" && (
         <button
-          className="lb-icon-btn pointer-events-auto h-6 w-6 shrink-0"
+          className="lb-icon-btn pointer-events-auto h-[18px] w-[18px] shrink-0"
           disabled={!media.canNext}
           onClick={(e) => {
             e.stopPropagation();
@@ -429,15 +429,15 @@ export function MediaController({ span }: WidgetProps) {
           }}
           aria-label={t("common.next")}
         >
-          <SkipForward size={13} fill="currentColor" />
+          <SkipForward size={11} fill="currentColor" />
         </button>
       )}
     </>
   );
   const meta = (
     <div className="min-w-0 flex-1 leading-tight">
-      <div className="truncate font-semibold">{media.title}</div>
-      <div className="flex min-w-0 items-center gap-1" style={{ fontSize: "var(--lb-small)" }}>
+      <div className="truncate font-semibold" style={{ fontSize: "calc(var(--lb-font) - 1px)" }}>{media.title}</div>
+      <div className="flex min-w-0 items-center gap-1" style={{ fontSize: "calc(var(--lb-small) - 1px)" }}>
         <span className="truncate lb-muted">{secondLine}</span>
         {media.isLiner && span !== "1x1" && <LinerPill />}
       </div>
@@ -494,7 +494,7 @@ export function MediaController({ span }: WidgetProps) {
           />
         )}
         {/* Clicks fall through to the artwork button except on the transport controls. */}
-        <div className="pointer-events-none relative flex h-full w-full min-w-0 items-center gap-2">
+        <div className="pointer-events-none relative flex h-full w-full min-w-0 items-center gap-1">
           {meta}
           {transport}
         </div>
@@ -509,7 +509,7 @@ export function MediaController({ span }: WidgetProps) {
   return (
     <>
     <WidgetCard span={span} title={title} onWheel={onWheel} onClick={toggle} cardRef={cardRef} padded={false} className="cursor-pointer pl-1 pr-2">
-      <div className="flex h-full w-full items-center gap-2">
+      <div className="flex h-full w-full items-center gap-1">
         {art}
         {meta}
         {transport}

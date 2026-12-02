@@ -102,6 +102,8 @@ export const ipc = {
 
   listApps: () => invoke<AppEntry[]>("list_apps"),
   listStartPins: () => invoke<StartPin[]>("list_start_pins"),
+  nightLightState: () => invoke<boolean>("night_light_state"),
+  setNightLight: (on: boolean) => invoke<boolean>("set_night_light", { on }),
   getAppIcon: (key: string) => invoke<string | null>("get_app_icon", { key }),
   /** `icon`: the dock icon's screen rect [l, t, r, b] in physical px, for the genie minimize / restore. */
   activateWindow: (hwnd: number, icon?: [number, number, number, number]) => invoke<void>("activate_window", { hwnd, icon: icon ?? null }),
@@ -207,6 +209,7 @@ export interface AppEvents {
   "glass:frame": number;
   "glass:panel": number;
   "apps:foreground": number;
+  "start:toggle": null;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
   /** The launcher index changed (app installed / removed); payload = app count. */

@@ -12,7 +12,6 @@ import {
   Plus,
   RotateCcw,
   StickyNote,
-  Timer,
   Trash2,
   X,
   type LucideIcon,
@@ -21,10 +20,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Popover, WidgetCard } from "../components/ui";
 import { bus } from "../engine/EventBus";
 import { useI18n, type TranslationKey } from "../i18n";
-import { formatClock, formatDateTime, formatFullDate, formatMediumDate, formatNumericDate, formatTime, formatTimeSeconds } from "../lib/format";
+import { formatClock, formatDateTime, formatMediumDate, formatNumericDate, formatTime } from "../lib/format";
 import { errorMessage, ipc } from "../lib/ipc";
 import { useLocalState, useNow, useSettings } from "../lib/hooks";
 import type { Todo, WidgetProps } from "../types/winglass";
+import { CalendarPopover } from "./CalendarWidget";
 
 // ---------------------------------------------------------------- Pomodoro
 
@@ -415,29 +415,11 @@ export function QuickFoldersWidget({ span, preview }: WidgetProps) {
 
 // ---------------------------------------------------------------- Clock
 
-type QuickTimer = { kind: "countdown"; endsAt: number; minutes: number } | { kind: "stopwatch"; startedAt: number } | null;
-
-const TIMER_MINUTES = [5, 15, 25];
-
-export function ClockWidget({ span, instance, preview }: WidgetProps) {
-  const { t } = useI18n(); // also re-renders on language change: the tile is formatted dates
+export function ClockWidget({ span, preview }: WidgetProps) {
+  useI18n(); // Refresh the formatted date and time when the language changes.
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
-  const [timer, setTimer] = useLocalState<QuickTimer>(`winglass.clock.timer.${instance.instanceId}`, null);
-  // Essential while a countdown runs: its end must be noticed even behind a fullscreen app.
-  const nowMs = useNow(1000, timer?.kind === "countdown");
-  const now = new Date(nowMs);
-
-  useEffect(() => {
-    if (timer?.kind !== "countdown" || nowMs < timer.endsAt || preview) return;
-    setTimer(null);
-    void ipc.pushToast({
-      id: `clock-timer-${Date.now()}`,
-      kind: "system",
-      title: t("clock.timerDone", { minutes: timer.minutes }),
-      subtitle: formatTime(new Date(nowMs)),
-    });
-  }, [nowMs, timer, setTimer, preview, t]);
+  const now = new Date(useNow());
 
   return (
     <>
@@ -457,131 +439,7 @@ export function ClockWidget({ span, instance, preview }: WidgetProps) {
           </span>
         </button>
       </WidgetCard>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={316}>
-        <ClockFlyout timer={timer} setTimer={setTimer} />
-      </Popover>
+      <CalendarPopover anchor={ref} open={open} onClose={() => setOpen(false)} now={now} />
     </>
-  );
-}
-
-function ClockFlyout({ timer, setTimer }: { timer: QuickTimer; setTimer: (timer: QuickTimer) => void }) {
-  const { t } = useI18n();
-  const settings = useSettings();
-  const now = useNow(250); // mounted only while open
-  const date = new Date(now);
-  // Seconds into the minute at mount: the CSS sweep starts there, then runs on the compositor.
-  const [sweepDelay] = useState(() => -((Date.now() % 60_000) / 1000));
-  const h = date.getHours();
-  const m = date.getMinutes();
-  const sec = date.getSeconds();
-  const zones = [{ label: "UTC", timeZone: "UTC" }, ...(settings?.worldClocks ?? DEFAULT_WORLD_CLOCKS).slice(0, 2)];
-  const readout =
-    timer?.kind === "countdown"
-      ? formatClock(Math.max(0, timer.endsAt - now) / 1000)
-      : timer?.kind === "stopwatch"
-        ? formatClock((now - timer.startedAt) / 1000)
-        : null;
-  const hand = (angle: number, len: number, width: number) => (
-    <line x1={42} y1={42} x2={42} y2={42 - len} stroke="currentColor" strokeWidth={width} strokeLinecap="round" transform={`rotate(${angle} 42 42)`} />
-  );
-  const pill = (active: boolean) => (active ? { background: "var(--lb-accent)", color: "#fff" } : { background: "var(--lb-track)" });
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="font-semibold tabular-nums" style={{ fontSize: 30, letterSpacing: "-0.01em" }}>
-            {formatTimeSeconds(date)}
-          </div>
-          <div className="mt-1 truncate lb-muted first-letter:uppercase" style={{ fontSize: "var(--lb-small)" }}>
-            {formatFullDate(date)}
-          </div>
-        </div>
-        <svg width={84} height={84} viewBox="0 0 84 84" aria-hidden="true" className="shrink-0">
-          <circle cx={42} cy={42} r={40.5} fill="currentColor" fillOpacity={0.06} stroke="currentColor" strokeOpacity={0.22} />
-          <circle cx={42} cy={42} r={37} fill="none" stroke="currentColor" strokeOpacity={0.08} />
-          {Array.from({ length: 12 }, (_, i) => (
-            <line
-              key={i}
-              x1={42}
-              y1={7}
-              x2={42}
-              y2={i % 3 === 0 ? 13 : 10}
-              stroke="currentColor"
-              strokeOpacity={i % 3 === 0 ? 0.7 : 0.35}
-              strokeWidth={i % 3 === 0 ? 2 : 1.2}
-              strokeLinecap="round"
-              transform={`rotate(${i * 30} 42 42)`}
-            />
-          ))}
-          {hand(((h % 12) + m / 60) * 30, 18, 3)}
-          {hand((m + sec / 60) * 6, 27, 2.2)}
-          <g className="lb-sweep" style={{ animationDelay: `${sweepDelay}s`, transform: `rotate(${sec * 6}deg)` }}>
-            <line x1={42} y1={50} x2={42} y2={10} stroke="var(--lb-red)" strokeWidth={1.2} strokeLinecap="round" />
-          </g>
-          <circle cx={42} cy={42} r={2.4} fill="var(--lb-red)" />
-        </svg>
-      </div>
-
-      <div className="flex gap-1.5">
-        {zones.map((z) => {
-          let time: string;
-          try {
-            time = formatTime(date, z.timeZone);
-          } catch {
-            time = t("worldClocks.badZone");
-          }
-          return (
-            <div key={`${z.label}-${z.timeZone}`} className="flex min-w-0 flex-1 flex-col items-center rounded-[8px] px-2 py-1.5 leading-tight" style={{ background: "var(--lb-track)" }}>
-              <span className="truncate font-semibold lb-faint" style={{ fontSize: "var(--lb-small)" }}>{z.label}</span>
-              <span className="truncate tabular-nums">{time}</span>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <div className="flex h-6 items-center justify-between">
-          {readout ? (
-            <span className="font-semibold tabular-nums">{readout}</span>
-          ) : (
-            <span className="lb-muted" style={{ fontSize: "var(--lb-small)" }}>{t("clock.quickTimer")}</span>
-          )}
-          {timer && (
-            <button type="button" className="lb-icon-btn lb-focus h-6 w-6" onClick={() => setTimer(null)} aria-label={t("common.reset")}>
-              <X size={12} strokeWidth={2.4} />
-            </button>
-          )}
-        </div>
-        <div className="flex gap-1.5">
-          {TIMER_MINUTES.map((minutes) => {
-            const active = timer?.kind === "countdown" && timer.minutes === minutes;
-            return (
-              <button
-                key={minutes}
-                type="button"
-                className="lb-icon-btn lb-focus h-7 flex-1 px-2 font-semibold tabular-nums"
-                style={pill(active)}
-                aria-pressed={active}
-                onClick={() => setTimer({ kind: "countdown", minutes, endsAt: Date.now() + minutes * 60_000 })}
-              >
-                {minutes} min
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            className="lb-icon-btn lb-focus h-7 flex-1 px-2"
-            style={pill(timer?.kind === "stopwatch")}
-            aria-pressed={timer?.kind === "stopwatch"}
-            aria-label={t("widget.stopwatch.name")}
-            title={t("widget.stopwatch.name")}
-            onClick={() => setTimer({ kind: "stopwatch", startedAt: Date.now() })}
-          >
-            <Timer size={13} strokeWidth={2.4} />
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }

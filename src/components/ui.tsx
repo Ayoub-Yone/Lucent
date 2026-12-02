@@ -360,8 +360,9 @@ export function Popover(props: {
   surface?: CSSProperties;
   testId?: string;
   scrollToFit?: boolean;
+  animate?: boolean;
 }) {
-  const { anchor, open, onClose, width, children, surface, testId, scrollToFit } = props;
+  const { anchor, open, onClose, width, children, surface, testId, scrollToFit, animate = true } = props;
   const position = useHub((s) => s.position);
   const ref = useRef<HTMLDivElement | null>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
@@ -376,7 +377,7 @@ export function Popover(props: {
     if (open === wasOpen.current) return;
     wasOpen.current = open;
     // The liquid glob travels between a tile and a card above / below it: side docks only pop.
-    const motion = !prefersReducedMotion() && (position === "bottom" || position === "top");
+    const motion = animate && !prefersReducedMotion() && (position === "bottom" || position === "top");
     if (open) {
       setMounted(true);
       setFlow(motion ? "in" : null);
@@ -393,13 +394,16 @@ export function Popover(props: {
     let placed = "";
     const place = () => {
       const r = el.getBoundingClientRect();
-      const left = clamp(r.left + r.width / 2 - width / 2, 8, window.innerWidth - width - 8);
       const side = position === "left" || position === "right" ? position : null;
+      const availableWidth = side === "left" ? window.innerWidth - r.right - 18
+        : side === "right" ? r.left - 18 : window.innerWidth - 16;
+      const fittedWidth = scrollToFit ? Math.min(width, Math.max(0, availableWidth)) : width;
+      const left = clamp(r.left + r.width / 2 - fittedWidth / 2, 8, window.innerWidth - fittedWidth - 8);
       const next: CSSProperties = side
-        ? { ...placeBeside(r, width, ref.current?.offsetHeight ?? 0, side), width }
+        ? { ...placeBeside(r, fittedWidth, ref.current?.offsetHeight ?? 0, side), width: fittedWidth }
         : position === "bottom"
-          ? { left, bottom: window.innerHeight - r.top + 10, width }
-          : { left, top: r.bottom + 10, width };
+          ? { left, bottom: window.innerHeight - r.top + 10, width: fittedWidth }
+          : { left, top: r.bottom + 10, width: fittedWidth };
       if (scrollToFit) {
         const available = side ? window.innerHeight - 16
           : position === "bottom" ? r.top - 18 : window.innerHeight - r.bottom - 18;

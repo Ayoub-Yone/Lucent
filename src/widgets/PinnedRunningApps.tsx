@@ -1,13 +1,12 @@
-// Pinned taskbar shortcuts + live top-level windows, with running / focused indicator dots.
-// Click: launch (not running) · focus / minimize (one window) · window list (several windows).
+// Open applications with live window and focus indicators.
+// Click: focus / minimize (one window) or open the window list (several windows).
 // Middle-click: start a new instance. Hover a running app: live window previews (WindowPreviewCard).
 // Drop files from Explorer on an icon: open them with that app (`open_files_with`).
-// Right-click: Open / close windows · Pin to / Unpin from WinGlass. Order is stable: pins first (their saved
-// order), then unpinned apps in launch order (backend `LAUNCH_ORDER`); focus only moves the indicator.
+// Right-click: open or close windows. Focus changes only move the indicator.
 
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow as AppWindowIcon, Pin, PinOff, X } from "lucide-react";
+import { AppWindow as AppWindowIcon, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
@@ -96,12 +95,11 @@ function AppButton(props: {
   onHoverStart: (app: AppEntry, el: HTMLElement) => void;
   onHoverEnd: () => void;
   onDismissPreview: () => void;
-  onChanged: () => void;
   dropTarget: boolean;
   /** Bumped each time files are dropped on this icon. */
   dropCount: number;
 }) {
-  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount } = props;
+  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, dropTarget, dropCount } = props;
   const { t } = useI18n();
   const icon = useIcon(app.iconKey);
   const [menu, setMenu] = useState(false);
@@ -123,7 +121,7 @@ function AppButton(props: {
 
   const launching = useRef(false);
   const launch = () => {
-    const target = app.pinnedPath ?? app.exePath;
+    const target = app.exePath;
     // One launch in flight per icon: repeated clicks on a slow app no longer stack launch threads.
     if (!target || launching.current) return;
     launching.current = true;
@@ -157,9 +155,8 @@ function AppButton(props: {
     setMenu((m) => !m);
   };
 
-  const pinned = app.pinnedPath !== null;
   const ctxItems: MenuItem[] = [
-    { id: "open", label: running ? t("apps.newWindow") : t("apps.open"), icon: AppWindowIcon, disabled: !(app.pinnedPath ?? app.exePath), onSelect: launch },
+    { id: "open", label: running ? t("apps.newWindow") : t("apps.open"), icon: AppWindowIcon, disabled: !(app.exePath), onSelect: launch },
     ...(running
       ? [{
           id: "close",
@@ -168,16 +165,6 @@ function AppButton(props: {
           onSelect: () => app.windows.forEach((w) => ipc.closeAppWindow(w.hwnd).catch((e) => onError(errorMessage(e)))),
         }]
       : []),
-    pinned
-      ? { id: "unpin", label: t("apps.unpin"), icon: PinOff, separatorBefore: true, onSelect: () => ipc.unpinApp(app.pinnedPath!).then(onChanged, (e) => onError(errorMessage(e))) }
-      : {
-          id: "pin",
-          label: t("apps.pin"),
-          icon: Pin,
-          separatorBefore: true,
-          disabled: !app.exePath,
-          onSelect: () => app.exePath && ipc.pinApp(app.exePath).then(onChanged, (e) => onError(errorMessage(e))),
-        },
   ];
 
   return (
@@ -296,8 +283,6 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
     window.clearTimeout(openTimer.current);
     window.clearTimeout(closeTimer.current);
   }, []);
-  const [reloadKey, setReloadKey] = useState(0);
-  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
   const hovered = hover ? apps.find((a) => a.id === hover.id && a.windows.length > 0) : undefined;
 
   // Where each listed window's icon sits, so a click on the window's own minimize button can run the
@@ -346,7 +331,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
       if (payload.type !== "drop") return setDropId(id);
       setDropId(null);
       const app = appsRef.current.find((a) => a.id === id);
-      const target = app && (app.pinnedPath ?? app.exePath);
+      const target = app?.exePath;
       if (!app || !target || payload.paths.length === 0) return;
       setDrops((d) => ({ ...d, [app.id]: (d[app.id] ?? 0) + 1 }));
       ipc.openFilesWith(target, payload.paths).catch((e) => setError(errorMessage(e)));
@@ -375,13 +360,13 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
       window.clearInterval(timer);
       off();
     };
-  }, [preview, reloadKey]);
+  }, [preview]);
 
   return (
     <div className={`flex shrink-0 items-center ${vertical ? "w-full flex-col" : "h-full"}`} title={error ?? undefined}>
       <div data-mag-group="apps" className={`flex items-center gap-[2px] ${vertical ? "w-full flex-col" : "h-full"}`}>
         {apps.map((app) => (
-          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} />
+          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} />
         ))}
         {apps.length === 0 && <div className="whitespace-nowrap px-2 lb-muted">{t("apps.none")}</div>}
       </div>

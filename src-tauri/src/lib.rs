@@ -4,7 +4,6 @@ mod i18n;
 mod lru;
 mod providers;
 mod storage;
-mod updater;
 mod win32;
 
 use parking_lot::RwLock;
@@ -154,8 +153,10 @@ pub fn run() {
     }
 
     let app = tauri::Builder::default()
+        // Tao's focus-based raw-input filter can bypass the Start key hook while the WebView has focus.
+        // https://github.com/tauri-apps/wry/issues/1761
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState { db, settings: RwLock::new(settings) })
         // Image-frame widget files (read-only, our own file names only).
         .register_asynchronous_uri_scheme_protocol("wgmedia", |_ctx, request, responder| {
@@ -188,6 +189,8 @@ pub fn run() {
             commands::set_menu_backdrop,
             commands::list_apps,
             commands::list_start_pins,
+            commands::night_light_state,
+            commands::set_night_light,
             commands::pin_app,
             commands::unpin_app,
             commands::get_app_icon,
@@ -306,6 +309,16 @@ pub fn run() {
             let sentinel_handle = handle.clone();
             sentinel::start(Box::new(move |event| match event {
                 SentinelEvent::EmergencyRestore => emergency_restore(&sentinel_handle),
+                SentinelEvent::ToggleStart => {
+                    if let Some(dock) = sentinel_handle.get_webview_window("dock") {
+                        let handle = sentinel_handle.clone();
+                        let _ = sentinel_handle.run_on_main_thread(move || {
+                            window_manager::focus_for_start(&dock);
+                            window_manager::notify_foreground_changed();
+                            let _ = handle.emit_to("dock", "start:toggle", ());
+                        });
+                    }
+                }
                 SentinelEvent::SessionEnding => {
                     win32::exit_log("session ending (logoff / shutdown)");
                     taskbar::restore();
@@ -327,20 +340,11 @@ pub fn run() {
             win32::os::set_eco_setting(settings.eco_mode);
             window_manager::start_hit_testing();
             window_manager::start_fullscreen_watch(handle.clone());
-            updater::start(handle.clone());
             graphics::start(handle.clone());
             graphics::configure(&handle, settings.uses_glass_capture());
             win32::memory::start();
             win32::media_smtc::start(handle.clone());
             win32::audio::start(handle.clone());
-            // Populate the dock's cache once at startup. Subsequent reads happen only when the
-            // Start menu opens or after a pin action, never on the dock's 1.5-second app poll.
-            let start_pins_handle = handle.clone();
-            std::thread::spawn(move || {
-                if win32::apps_enum::list_start_pins().is_ok() {
-                    let _ = start_pins_handle.emit_to("dock", "apps:foreground", 0i64);
-                }
-            });
             let snapshot = handle
                 .state::<AppState>()
                 .db

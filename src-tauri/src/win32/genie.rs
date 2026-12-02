@@ -329,7 +329,8 @@ pub fn restore_window(hwnd: HWND) {
 /// Restore `hwnd` out of `icon`, then focus it with `focus`.
 pub fn restore(hwnd: HWND, icon: RECT, focus: fn(HWND)) {
     let style = style();
-    if style == Style::Instant {
+    let bounds = if style == Style::Instant { None } else { restored_bounds(hwnd) };
+    let Some(win) = bounds else {
         return spawn(hwnd, move |h| {
             set_transitions(h, false);
             restore_window(h);
@@ -337,10 +338,6 @@ pub fn restore(hwnd: HWND, icon: RECT, focus: fn(HWND)) {
             std::thread::sleep(INSTANT_SETTLE);
             set_transitions(h, true);
         });
-    }
-    let Some(win) = restored_bounds(hwnd) else {
-        restore_window(hwnd);
-        return focus(hwnd);
     };
     spawn(hwnd, move |h| {
         set_transitions(h, false); // refused for elevated windows, which Windows does not animate here
@@ -407,23 +404,33 @@ fn visible_bounds(hwnd: HWND) -> Option<Rf> {
     sane(Rf::from_rect(r))
 }
 
-/// Where a minimized window comes back: its restore rectangle, or its monitor's work area if it was maximized.
+/// The animation target for an ordinary window. Maximized and fullscreen windows are
+/// restored directly so the shell or game can present them at their final size.
 fn restored_bounds(hwnd: HWND) -> Option<Rf> {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, IsZoomed, WS_CAPTION, WS_THICKFRAME};
     let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
     unsafe {
         GetWindowPlacement(hwnd, &mut wp).ok()?;
         let normal = wp.rcNormalPosition; // workspace coordinates
-        let mon = MonitorFromRect(&normal, MONITOR_DEFAULTTONEAREST);
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(mon, &mut mi).as_bool() {
             return None;
         }
-        if wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0 {
-            return sane(Rf::from_rect(mi.rcWork));
+        if wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0 || IsZoomed(hwnd).as_bool() {
+            return None;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 != WS_CAPTION.0 && style & WS_THICKFRAME.0 == 0 {
+            return None;
         }
         let (dx, dy) = ((mi.rcWork.left - mi.rcMonitor.left) as f32, (mi.rcWork.top - mi.rcMonitor.top) as f32);
         let r = Rf::from_rect(normal);
+        let screen = Rf::from_rect(mi.rcMonitor);
+        if r.l + dx <= screen.l && r.t + dy <= screen.t && r.r + dx >= screen.r && r.b + dy >= screen.b {
+            return None;
+        }
         // ≈7 px invisible resize border each side (left, right, bottom) on Windows 10/11.
         sane(Rf { l: r.l + dx + 7.0, t: r.t + dy, r: r.r + dx - 7.0, b: r.b + dy - 7.0 })
     }

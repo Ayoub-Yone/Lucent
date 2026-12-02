@@ -46,12 +46,11 @@ use crate::lru::LruCache;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppEntry {
-    /// Stable id: pinned shortcut path, or lowercase exe path for unpinned running apps.
+    /// Stable id: lowercase exe path, or a window handle when the exe is unavailable.
     pub id: String,
     pub name: String,
     pub exe_path: Option<String>,
     pub icon_key: String,
-    pub pinned_path: Option<String>,
     pub windows: Vec<AppWindow>,
     pub is_active: bool,
 }
@@ -79,17 +78,17 @@ pub struct Pin {
     pub target: String,
     pub name: String,
     pub icon_key: String,
-    /// Executable matched against open windows. None for packaged AUMIDs: their windows stay unpinned entries.
+    /// Executable used to match a shortcut to a search result, when known.
     pub exe: Option<String>,
 }
 
 /// The latest successful Start-menu export.
 static PINS: Lazy<Mutex<Vec<Pin>>> = Lazy::new(|| Mutex::new(Vec::new()));
 static START_EXPORT: Mutex<()> = Mutex::new(());
-/// Unpinned app keys in the order they first appeared, so focus (EnumWindows z-order) never reorders the dock.
+/// App keys in the order they first appeared, so focus never reorders the dock.
 static LAUNCH_ORDER: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
-/// Refresh the dock's pinned entries from the signed-in user's Windows Start menu.
+/// Read the signed-in user's Windows Start pins.
 pub fn list_start_pins() -> Result<Vec<Pin>, String> {
     let _export = START_EXPORT.lock();
     let pins = read_start_pins()?;
@@ -125,7 +124,6 @@ pub fn set_start_pin(target: &str, pinned: bool) -> Result<(), String> {
         with_com(move || select_in_explorer(&target)).and_then(Result::ok).ok_or(error)?;
         return Err("start-pin-manual".into());
     }
-    let _ = list_start_pins()?;
     Ok(())
 }
 
@@ -465,37 +463,9 @@ pub fn list_apps() -> Vec<AppEntry> {
         is_active: w.hwnd.0 as isize == fg_raw,
     };
 
-    let mut used = vec![false; raw.len()];
     let mut out = Vec::new();
-
-    for pin in PINS.lock().clone() {
-        let target_lower = pin.exe.as_ref().map(|t| t.to_ascii_lowercase());
-        let mut windows = Vec::new();
-        if let Some(target) = &target_lower {
-            for (i, w) in raw.iter().enumerate() {
-                if !used[i] && w.exe.to_ascii_lowercase() == *target {
-                    used[i] = true;
-                    windows.push(to_window(w));
-                }
-            }
-        }
-        let is_active = windows.iter().any(|w| w.is_active);
-        out.push(AppEntry {
-            id: pin.target.clone(),
-            name: pin.name,
-            exe_path: pin.exe,
-            icon_key: pin.icon_key,
-            pinned_path: Some(pin.target),
-            windows,
-            is_active,
-        });
-    }
-
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (i, w) in raw.iter().enumerate() {
-        if used[i] {
-            continue;
-        }
         let key = if w.exe.is_empty() { format!("hwnd:{}", w.hwnd.0 as i64) } else { w.exe.to_ascii_lowercase() };
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, idx)) => idx.push(i),
@@ -512,7 +482,6 @@ pub fn list_apps() -> Vec<AppEntry> {
             name: display_name(&first.exe, &first.title),
             exe_path: if first.exe.is_empty() { None } else { Some(first.exe.clone()) },
             icon_key: if first.exe.is_empty() { format!("hwnd:{}", first.hwnd.0 as i64) } else { first.exe.clone() },
-            pinned_path: None,
             windows,
             is_active,
         });

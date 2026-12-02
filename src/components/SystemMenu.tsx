@@ -32,7 +32,7 @@ import { PanelBackdrop, type BackdropState } from "./PanelBackdrop";
 import { Popover, openSettings } from "./ui";
 import { useI18n } from "../i18n";
 import { patchSettings, useSettings } from "../lib/hooks";
-import { errorMessage, findStartPin, ipc } from "../lib/ipc";
+import { errorMessage, findStartPin, ipc, subscribe } from "../lib/ipc";
 import { useRadios } from "../widgets/SystemWidgets";
 import { THEMES } from "../engine/ThemeEngine";
 import type { AppHit, StartPin } from "../types/winglass";
@@ -45,6 +45,18 @@ const PAD = 14;
 const INNER = RADIUS - PAD;
 /** Width of the Start-style menu. */
 const MENU_WIDTH = 540;
+const APP_COLUMNS = 6;
+const APP_ROW_HEIGHT = 64;
+const START_PINS_CACHE = "winglass:start-pins";
+
+function cachedStartPins(): StartPin[] | null {
+  try {
+    const pins: unknown = JSON.parse(localStorage.getItem(START_PINS_CACHE) ?? "null");
+    return Array.isArray(pins) ? pins : null;
+  } catch {
+    return null;
+  }
+}
 
 const SURFACE: CSSProperties = {
   borderRadius: RADIUS,
@@ -145,7 +157,7 @@ function OptionRow(props: { icon: LucideIcon; label: string; title: string; chec
       <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: checked ? "var(--lb-accent)" : "var(--lb-muted)" }} />
       <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{label}</span>
       {isSwitch ? (
-        <LiquidGlassToggle size={20} label={label} onText="" offText="" checked={checked === true} disabled={busy || checked === null} onChange={onClick} />
+        <LiquidGlassToggle key={checked === null ? "unknown" : "known"} size={20} label={label} onText="" offText="" checked={checked === true} disabled={busy || checked === null} onChange={onClick} />
       ) : (
         <button className="lb-icon-btn lb-focus h-7 w-7 shrink-0" style={{ borderRadius: INNER - 3 }} aria-label={title} onClick={onClick}>
           <ChevronRight size={15} strokeWidth={STROKE} />
@@ -164,7 +176,11 @@ function FooterButton({ icon: Icon, label, onClick, testId, expanded }: { icon: 
   );
 }
 
-function SystemMenuBody({ onClose }: { onClose: () => void }) {
+function SystemMenuBody({ onClose, pinned, refreshPins }: {
+  onClose: () => void;
+  pinned: StartPin[] | null;
+  refreshPins: () => Promise<void>;
+}) {
   const { t } = useI18n();
   const settings = useSettings();
   const { state, toggle, busy, last } = useRadios();
@@ -172,15 +188,16 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
   const [powerMenu, setPowerMenu] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<AppHit[]>([]);
-  const [pinned, setPinned] = useState<StartPin[] | null>(null);
   const [pinError, setPinError] = useState("");
+  const [nightLight, setNightLight] = useState<boolean | null>(null);
+  const [nightLightBusy, setNightLightBusy] = useState(false);
   const [pinMenu, setPinMenu] = useState<{ x: number; y: number; target: string; pinned: boolean } | null>(null);
   const [userName, setUserName] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     searchRef.current?.focus({ preventScroll: true });
-    void ipc.listStartPins().then(setPinned).catch((err) => setPinError(errorMessage(err)));
+    void ipc.nightLightState().then(setNightLight).catch(() => undefined);
     void ipc.userDisplayName().then(setUserName).catch(() => undefined);
   }, []);
 
@@ -232,6 +249,19 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
     ipc.launchApp(path).catch((err) => void ipc.pushToast({ id: `launch-${path}`, kind: "system", title: t("sysmenu.failed", { action: path }), subtitle: errorMessage(err) }));
   };
   const hits = query.trim() ? results : null;
+  const apps = hits ?? pinned;
+  const appRows = Math.max(2, Math.min(4, Math.ceil((apps?.length ?? 0) / APP_COLUMNS)));
+  const toggleNightLight = async () => {
+    if (nightLight === null || nightLightBusy) return;
+    setNightLightBusy(true);
+    try {
+      setNightLight(await ipc.setNightLight(!nightLight));
+    } catch (error) {
+      void ipc.pushToast({ id: "night-light", kind: "system", title: t("sysmenu.failed", { action: t("sysmenu.nightLight") }), subtitle: errorMessage(error) });
+    } finally {
+      setNightLightBusy(false);
+    }
+  };
   const openPinMenu = (event: MouseEvent, target: string) => {
     event.preventDefault();
     event.stopPropagation();
@@ -244,7 +274,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
     setPinError("");
     try {
       await (pinMenu.pinned ? ipc.unpinApp(pinMenu.target) : ipc.pinApp(pinMenu.target));
-      setPinned(await ipc.listStartPins());
+      await refreshPins();
     } catch (err) {
       setPinError(errorMessage(err));
     }
@@ -279,12 +309,12 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
       <div className="flex items-baseline px-2 pb-1 pt-4">
         <span className="flex-1 text-[13px] font-semibold">{hits ? t("sysmenu.results") : t("sysmenu.pinned")}</span>
       </div>
-      <div className="grid h-[150px] grid-cols-6 content-start gap-1 overflow-y-auto" role="list">
+      <div className="grid grid-cols-6 content-start gap-1 overflow-y-auto" style={{ height: appRows * APP_ROW_HEIGHT + (appRows - 1) * 4, gridAutoRows: APP_ROW_HEIGHT }} role="list">
         {hits
           ? hits.map((hit, i) => <AppCell key={hit.path} testId="sysmenu-hit" name={hit.name} iconKey={hit.path} active={i === 0} onClick={() => launch(hit.path)} onContextMenu={(e) => openPinMenu(e, hit.path)} />)
           : pinned?.map((app) => <AppCell key={app.target} testId="sysmenu-pin" name={app.name} iconKey={app.iconKey} onClick={() => launch(app.target)} onContextMenu={(e) => openPinMenu(e, app.target)} />)}
-        {!(hits ?? pinned)?.length && !pinError && (
-          <div className="col-span-6 px-2 py-6 text-center text-[12px] lb-muted">{hits ? t("search.noResults") : pinned ? t("sysmenu.noPins") : t("common.loading")}</div>
+        {apps?.length === 0 && !pinError && (
+          <div className="col-span-6 px-2 py-6 text-center text-[12px] lb-muted">{hits ? t("search.noResults") : t("sysmenu.noPins")}</div>
         )}
       </div>
       {pinError && <p role="alert" className="text-[12px] lb-muted">{pinError}</p>}
@@ -311,7 +341,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
         <OptionRow testId="sysmenu-clear" icon={PanelsTopLeft} label={t("sysmenu.clear")} title={t("sysmenu.clearHint")} checked={settings?.clearMode ?? false} onClick={() => void patchSettings((x) => ({ ...x, clearMode: !x.clearMode }))} />
         <OptionRow testId="sysmenu-ambiance" icon={Music2} label={t("sysmenu.ambiance")} title={t("sysmenu.ambianceHint")} checked={settings?.musicAmbiance ?? false} onClick={() => void patchSettings((x) => ({ ...x, musicAmbiance: !x.musicAmbiance }))} />
         <OptionRow testId="sysmenu-dnd" icon={Moon} label={t("sysmenu.dnd")} title={t("sysmenu.dndHint")} checked={settings?.doNotDisturb ?? false} onClick={() => void patchSettings((x) => ({ ...x, doNotDisturb: !x.doNotDisturb }))} />
-        <OptionRow testId="sysmenu-night-light" icon={SunMoon} label={t("sysmenu.nightLight")} title={t("sysmenu.nightLightHint")} onClick={() => settingsPage("ms-settings:nightlight")} />
+        <OptionRow testId="sysmenu-night-light" icon={SunMoon} label={t("sysmenu.nightLight")} title={t(nightLight === null ? "sysmenu.unavailable" : "sysmenu.nightLightHint")} checked={nightLight} busy={nightLightBusy} onClick={() => void toggleNightLight()} />
       </div>
 
       {/* Footer band, as on Start: the user on the left, settings and power on the right. */}
@@ -378,8 +408,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
 /**
  * Real glass under the Start menu (glass themes): the backend captures the desktop behind the card (the
  * panel region Settings uses; Settings keeps it while open) and this paints it blurred, saturated and
- * dimmed by its luminance, under a light sheen and the specular rim. Until a frame lands (or without
- * capture) the card keeps its frosted `--lb-menu` surface.
+ * dimmed by its luminance, under a light sheen and the specular rim.
  */
 function MenuGlass() {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -387,20 +416,25 @@ function MenuGlass() {
   useEffect(() => {
     const card = ref.current?.parentElement;
     if (!card) return;
-    let timer = 0;
+    let frame = 0;
+    let previous = "";
     const send = () => {
-      window.clearTimeout(timer);
-      // After the liquid opening (440 ms): the card is scaled while it plays.
-      timer = window.setTimeout(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
         const r = card.getBoundingClientRect();
-        void ipc.setMenuBackdrop([r.left, r.top, r.width, r.height]).catch(() => undefined);
-      }, 480);
+        const rect: [number, number, number, number] = [r.left, r.top, r.width, r.height];
+        const key = rect.join(",");
+        if (key === previous) return;
+        previous = key;
+        void ipc.setMenuBackdrop(rect).catch(() => undefined);
+      });
     };
     const observer = new ResizeObserver(send);
     observer.observe(card);
     send();
     return () => {
-      window.clearTimeout(timer);
+      cancelAnimationFrame(frame);
       observer.disconnect();
       void ipc.setMenuBackdrop(null).catch(() => undefined);
     };
@@ -423,9 +457,31 @@ function MenuGlass() {
 export function WindowsButton() {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(cachedStartPins);
+  const pinRequest = useRef<Promise<void> | null>(null);
   const ref = useRef<HTMLButtonElement | null>(null);
   const settings = useSettings();
-  const glass = settings ? (THEMES[settings.theme]?.usesGlassShader ?? false) && !settings.clearMode : false;
+  const glass = settings?.showInCapture === false && !settings.clearMode && (THEMES[settings.theme]?.usesGlassShader ?? false);
+  const refreshPins = () => {
+    if (!pinRequest.current) {
+      pinRequest.current = ipc.listStartPins().then((pins) => {
+        setPinned(pins);
+        try {
+          localStorage.setItem(START_PINS_CACHE, JSON.stringify(pins));
+        } catch {
+          // The in-memory list still works if browser storage is unavailable.
+        }
+      }).finally(() => { pinRequest.current = null; });
+    }
+    return pinRequest.current;
+  };
+  useEffect(() => {
+    void refreshPins().catch(() => undefined);
+  }, []);
+  useEffect(() => subscribe("start:toggle", () => setOpen((value) => !value)), []);
+  useEffect(() => {
+    if (open) void refreshPins().catch(() => undefined);
+  }, [open]);
   return (
     <>
       <button
@@ -441,10 +497,10 @@ export function WindowsButton() {
       >
         <WindowsGlyph size={18} />
       </button>
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={MENU_WIDTH} surface={SURFACE} scrollToFit testId="system-menu-popover">
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={MENU_WIDTH} surface={SURFACE} scrollToFit animate={false} testId="system-menu-popover">
         {glass && <MenuGlass />}
         <div className="relative">
-          <SystemMenuBody onClose={() => setOpen(false)} />
+          <SystemMenuBody onClose={() => setOpen(false)} pinned={pinned} refreshPins={refreshPins} />
         </div>
       </Popover>
     </>

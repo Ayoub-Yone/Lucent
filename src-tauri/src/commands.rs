@@ -61,7 +61,7 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, settings: Set
     crate::win32::genie::set_style(&settings.window_animation_style);
     crate::win32::genie::set_title_bar_hook(settings.macos_window_animation);
     crate::win32::os::set_eco_setting(settings.eco_mode);
-    if previous.theme != settings.theme || previous.clear_mode != settings.clear_mode {
+    if previous.uses_glass_capture() != settings.uses_glass_capture() {
         graphics::configure(&app, settings.uses_glass_capture());
     }
     let providers_changed = serde_json::to_value(&previous.providers).ok() != serde_json::to_value(&settings.providers).ok();
@@ -208,7 +208,10 @@ pub fn get_glass_status() -> String {
 /// The Start menu's card rect (CSS px, `[x, y, w, h]`) while it is open, `None` once closed: the desktop
 /// behind it is captured so the menu is real glass.
 #[tauri::command]
-pub fn set_menu_backdrop(app: AppHandle, rect: Option<[f64; 4]>, css_width: f64) {
+pub fn set_menu_backdrop(app: AppHandle, state: State<'_, AppState>, rect: Option<[f64; 4]>, css_width: f64) {
+    if rect.is_some() && state.settings.read().show_in_capture {
+        return;
+    }
     crate::win32::window_manager::set_menu_backdrop(&app, rect, css_width);
 }
 
@@ -234,10 +237,26 @@ pub async fn list_apps() -> Result<Vec<AppEntry>, String> {
     blocking(|| Ok(apps_enum::list_apps())).await
 }
 
-/// Reads the Windows Start menu on demand and refreshes the dock's cached pin snapshot.
+/// Reads the Windows Start menu on demand.
 #[tauri::command]
 pub async fn list_start_pins() -> Result<Vec<apps_enum::Pin>, String> {
     blocking(apps_enum::list_start_pins).await
+}
+
+#[tauri::command]
+pub fn night_light_state() -> Result<bool, String> {
+    win_nightlight_lib::Nightlight::new()
+        .read_state()
+        .map(|state| state.is_active())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn set_night_light(on: bool) -> Result<bool, String> {
+    win_nightlight_lib::Nightlight::new()
+        .set_active(on)
+        .map_err(|error| error.to_string())?;
+    night_light_state()
 }
 
 /// Pins an app in the user's Windows Start menu.
