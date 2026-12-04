@@ -517,6 +517,7 @@ export const tr: Dictionary = {
   "settings.tab.advanced": "Gelişmiş",
   "settings.language": "Dil / Language",
   "settings.languageHint": "Dock, menüler ve bildirimlere anında uygulanır",
+  "settings.clockAuto": "Otomatik",
   "settings.surface": "Yüzey",
   "settings.surfaceDesc": "Liquid Glass temaları, dock'un arkasındaki canlı masaüstünü kavisli bir GPU merceğiyle kırar.",
   "settings.frost": "Cam: şeffaf ↔ buzlu",

@@ -4,6 +4,7 @@
 
 import { getLang, getLocale, t } from "../i18n";
 import { weekStart } from "./locale";
+import type { ClockFormat } from "../types/lucent";
 
 const numberCache = new Map<string, Intl.NumberFormat>();
 
@@ -76,23 +77,49 @@ export function formatClock(totalSeconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
 
-/** "16:00" (fr) / "4:00 PM" (en) / "16:00" (de) / "4:00 م" (ar): each language's own clock. */
+/** Settings › « Horloge »: the language / region's own clock, or forced 12-hour / 24-hour. */
+let clockFormat: ClockFormat = "auto";
+
+export function setClockFormat(value: unknown): void {
+  clockFormat = value === "12h" || value === "24h" ? value : "auto";
+}
+
+/** `hour12` for Intl: undefined keeps the locale's own choice. */
+function hour12(): boolean | undefined {
+  return clockFormat === "auto" ? undefined : clockFormat === "12h";
+}
+
+/** "16:00" (fr) / "4:00 PM" (en-US) / "16:00" (de, en-GB) / "4:00 م" (ar): each locale's own clock unless forced. */
 export function formatTime(date: Date, timeZone?: string): string {
-  return getLang() === "fr"
-    ? date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone })
-    : date.toLocaleTimeString(getLocale(), { hour: "numeric", minute: "2-digit", timeZone });
+  if (getLang() === "fr") {
+    const twelve = clockFormat === "12h";
+    return date.toLocaleTimeString("fr-FR", { hour: twelve ? "numeric" : "2-digit", minute: "2-digit", hour12: twelve, timeZone });
+  }
+  return date.toLocaleTimeString(getLocale(), { hour: "numeric", minute: "2-digit", hour12: hour12(), timeZone });
 }
 
-/** "16:04:09": 24 h with seconds in every locale (clock flyout). */
+/** "16:04:09": 24 h with seconds (clock flyout), "4:04:09 PM" when 12-hour is forced. */
 export function formatTimeSeconds(date: Date): string {
-  return date.toLocaleTimeString(getLocale(), { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const twelve = clockFormat === "12h";
+  return date.toLocaleTimeString(getLocale(), { hour: twelve ? "numeric" : "2-digit", minute: "2-digit", second: "2-digit", hour12: twelve });
 }
 
-/** Hour tick for the weather strip: "16h" (fr) / "4pm" (en) */
+/** Hour tick for the weather strip: "16h" (fr) / "4pm" (en) / "16" (24-hour) */
 export function formatHour(date: Date): string {
-  return getLang() === "fr"
-    ? `${date.getHours()}h`
-    : date.toLocaleTimeString("en-US", { hour: "numeric" }).replace(" ", "").toLowerCase();
+  const fr = getLang() === "fr";
+  const twelve = clockFormat === "12h" || (clockFormat === "auto" && !fr && hour12Default());
+  if (twelve) return date.toLocaleTimeString("en-US", { hour: "numeric" }).replace(" ", "").toLowerCase();
+  return fr ? `${date.getHours()}h` : String(date.getHours()).padStart(2, "0");
+}
+
+/** Whether the active locale uses a 12-hour clock by itself (en-US yes, en-GB / de no). */
+function hour12Default(): boolean {
+  try {
+    const cycle = new Intl.DateTimeFormat(getLocale(), { hour: "numeric" }).resolvedOptions().hourCycle;
+    return cycle === "h11" || cycle === "h12";
+  } catch {
+    return true;
+  }
 }
 
 /** Short weekday without the trailing period French adds: "lun" / "Mon". */

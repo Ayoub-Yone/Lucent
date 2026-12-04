@@ -209,6 +209,8 @@ pub struct Settings {
     pub accent: String,
     /// UI language: "fr" (default) | "en" | "es" | "de" | "pt" | "it" | "ru" | "tr" | "ar" | "ja" | "ko" | "zh" | "nl" | "fa".
     pub language: String,
+    /// Clock style for every time Lucent shows: "auto" (the language / region's own) | "12h" | "24h".
+    pub clock_format: String,
     /// « Clair ↔ Givré »: 0.0 ultra-clear optical glass .. 1.0 deep matte frost (0.2 default).
     pub glass_frost_level: f64,
     /// « Mode Clear »: no bar background, every widget floats in its own capsule.
@@ -286,6 +288,7 @@ impl Default for Settings {
             eco_mode: crate::win32::os::low_end_pc(),
             accent: "#0A84FF".into(),
             language: "fr".into(),
+            clock_format: "auto".into(),
             glass_frost_level: DEFAULT_FROST_LEVEL,
             clear_mode: false,
             music_ambiance: false,

@@ -6,6 +6,8 @@ import type { LucideIcon } from "lucide-react";
 // ---------------------------------------------------------------- themes & sizes
 
 /** beige + obsidian … cerulean: matte bars in the app-icon tile colours, each with its own app icon. */
+export type ClockFormat = "auto" | "12h" | "24h";
+
 export type ThemeId =
   | "liquid-glass" | "matte-glass" | "midnight" | "white" | "beige" | "black"
   | "obsidian" | "cobalt" | "purple" | "teal" | "frost" | "rose" | "orange" | "cerulean";
@@ -121,6 +123,8 @@ export interface Settings {
   ecoMode: boolean;
   accent: string;
   language: Language;
+  /** Clock style for every time shown: the language / region's own, or forced 12-hour / 24-hour. */
+  clockFormat: ClockFormat;
   /** « Clair ↔ Givré »: 0 ultra-clear optical glass .. 1 deep matte frost (liquid-glass themes). */
   glassFrostLevel: number;
   /** « Mode Clear »: no bar background, each widget floats in its own capsule. */

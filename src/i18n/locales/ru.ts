@@ -517,6 +517,7 @@ export const ru: Dictionary = {
   "settings.tab.advanced": "Дополнительно",
   "settings.language": "Язык / Language",
   "settings.languageHint": "Сразу применяется к доку, меню и уведомлениям",
+  "settings.clockAuto": "Авто",
   "settings.surface": "Поверхность",
   "settings.surfaceDesc": "Темы Liquid Glass преломляют живой рабочий стол за доком через изогнутую GPU-линзу.",
   "settings.frost": "Стекло: прозрачное ↔ матовое",

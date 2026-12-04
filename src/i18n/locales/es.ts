@@ -517,6 +517,7 @@ export const es: Dictionary = {
   "settings.tab.advanced": "Avanzado",
   "settings.language": "Idioma / Language",
   "settings.languageHint": "Se aplica al instante al dock, los menús y las notificaciones",
+  "settings.clockAuto": "Auto",
   "settings.surface": "Superficie",
   "settings.surfaceDesc": "Los temas Liquid Glass refractan el escritorio en vivo detrás del dock con una lente GPU curva.",
   "settings.frost": "Cristal: claro ↔ esmerilado",

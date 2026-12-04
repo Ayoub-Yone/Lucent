@@ -444,6 +444,14 @@ function GeneralTab({ s }: { s: Settings }) {
             ))}
           </select>
         </div>
+        {/* The clock style on its own: an English UI with a 24-hour clock, or French with 12-hour. */}
+        <Row label={t("widget.clock.name")}>
+          <Segmented
+            value={s.clockFormat ?? "auto"}
+            options={[{ value: "auto", label: t("settings.clockAuto") }, { value: "12h", label: "12h" }, { value: "24h", label: "24h" }]}
+            onChange={(v) => update((x) => ({ ...x, clockFormat: v }))}
+          />
+        </Row>
       </Section>
       <Section title={t("settings.support")}>
         <Row label={t("settings.supportLabel")} hint={t("settings.supportHint")}>

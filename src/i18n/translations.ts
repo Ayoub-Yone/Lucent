@@ -581,6 +581,7 @@ const en = {
 
   "settings.language": "Langue / Language",
   "settings.languageHint": "Applies instantly to the dock, menus and notifications",
+  "settings.clockAuto": "Auto",
   "settings.surface": "Surface",
   "settings.surfaceDesc": "The Liquid Glass themes refract the live desktop behind the dock through a curved GPU lens.",
   "settings.frost": "Glass: clear ↔ frosted",
@@ -1551,6 +1552,7 @@ const fr: Dictionary = {
 
   "settings.language": "Langue / Language",
   "settings.languageHint": "S'applique instantanément au dock, aux menus et aux notifications",
+  "settings.clockAuto": "Auto",
   "settings.surface": "Surface",
   "settings.surfaceDesc": "Les thèmes verre liquide réfractent le bureau en direct derrière le dock à travers une lentille GPU incurvée.",
   "settings.frost": "Verre : clair ↔ givré",

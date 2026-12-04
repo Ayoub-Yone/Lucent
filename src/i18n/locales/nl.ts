@@ -522,6 +522,7 @@ export const nl: Dictionary = {
 
   "settings.language": "Taal / Language",
   "settings.languageHint": "Wordt direct toegepast op het dock, de menu's en de meldingen",
+  "settings.clockAuto": "Auto",
   "settings.surface": "Oppervlak",
   "settings.surfaceDesc": "De Liquid Glass-thema's breken het live bureaublad achter het dock door een gebogen GPU-lens.",
   "settings.frost": "Glas: helder ↔ mat",

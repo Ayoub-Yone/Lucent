@@ -517,6 +517,7 @@ export const fa: Dictionary = {
   "settings.tab.advanced": "پیشرفته",
   "settings.language": "زبان / Language",
   "settings.languageHint": "بی‌درنگ روی داک، منوها و اعلان‌ها اعمال می‌شود",
+  "settings.clockAuto": "خودکار",
   "settings.surface": "سطح",
   "settings.surfaceDesc": "پوسته‌های شیشه مایع، دسکتاپ زنده پشت داک را از یک عدسی خمیده GPU می‌شکنند.",
   "settings.frost": "شیشه: شفاف ↔ مات",

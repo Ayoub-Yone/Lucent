@@ -517,6 +517,7 @@ export const ar: Dictionary = {
   "settings.tab.advanced": "متقدم",
   "settings.language": "اللغة / Language",
   "settings.languageHint": "تُطبَّق فورًا على الشريط والقوائم والإشعارات",
+  "settings.clockAuto": "تلقائي",
   "settings.surface": "السطح",
   "settings.surfaceDesc": "تكسر سمات Liquid Glass سطح المكتب الحي خلف الشريط عبر عدسة GPU منحنية.",
   "settings.frost": "الزجاج: شفاف ↔ مصنفر",

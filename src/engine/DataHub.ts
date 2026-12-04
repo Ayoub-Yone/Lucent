@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { bus } from "./EventBus";
 import { ipc, isExtraDock, subscribe } from "../lib/ipc";
-import { startTimeFormatted } from "../lib/format";
+import { setClockFormat, startTimeFormatted } from "../lib/format";
 import { normalizeLang, setActiveLang } from "../i18n";
 import type {
   AiUsageData,
@@ -70,7 +70,10 @@ export function getHub(): HubState {
 
 export function setHub(patch: Partial<HubState>): void {
   // Formatters and non-React code follow the language as soon as settings arrive.
-  if (patch.settings) setActiveLang(normalizeLang(patch.settings.language));
+  if (patch.settings) {
+    setActiveLang(normalizeLang(patch.settings.language));
+    setClockFormat(patch.settings.clockFormat);
+  }
   state = { ...state, ...patch };
   for (const l of Array.from(listeners)) l();
 }

@@ -517,6 +517,7 @@ export const ko: Dictionary = {
   "settings.tab.advanced": "고급",
   "settings.language": "언어 / Language",
   "settings.languageHint": "독, 메뉴, 알림에 바로 적용됩니다",
+  "settings.clockAuto": "자동",
   "settings.surface": "표면",
   "settings.surfaceDesc": "Liquid Glass 테마는 Dock 뒤의 실시간 바탕 화면을 곡면 GPU 렌즈로 굴절시킵니다.",
   "settings.frost": "유리: 투명 ↔ 반투명",

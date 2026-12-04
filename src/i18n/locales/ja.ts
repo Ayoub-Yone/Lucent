@@ -517,6 +517,7 @@ export const ja: Dictionary = {
   "settings.tab.advanced": "詳細",
   "settings.language": "言語 / Language",
   "settings.languageHint": "ドック、メニュー、通知にすぐ反映されます",
+  "settings.clockAuto": "自動",
   "settings.surface": "サーフェス",
   "settings.surfaceDesc": "Liquid Glass テーマは、ドックの背後のデスクトップを曲面の GPU レンズでリアルタイムに屈折させます。",
   "settings.frost": "ガラス: クリア ↔ すりガラス",

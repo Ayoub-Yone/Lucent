@@ -517,6 +517,7 @@ export const zh: Dictionary = {
   "settings.tab.advanced": "高级",
   "settings.language": "语言 / Language",
   "settings.languageHint": "立即应用到程序坞、菜单和通知",
+  "settings.clockAuto": "自动",
   "settings.surface": "表面",
   "settings.surfaceDesc": "Liquid Glass 主题通过曲面 GPU 透镜实时折射程序坞后的桌面。",
   "settings.frost": "玻璃：透明 ↔ 磨砂",
