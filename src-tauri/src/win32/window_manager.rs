@@ -719,9 +719,18 @@ fn hit_test_tick() -> bool {
         // The move that brought the cursor in went to the window below (we were still click-through).
         // Re-post the cursor where it is so the webview gets a pointermove even if the mouse stops now;
         // otherwise the hovered icon only magnifies after the next physical move.
+        // Re-read the cursor first: `cursor` was sampled before `set_click_through`, which waits on the
+        // window's own thread (SetWindowLongPtrW sends it WM_STYLECHANGING / WM_STYLECHANGED). A move that
+        // arrived meanwhile was undone, and the pointer jumped back onto the dock. Barely visible with a
+        // physical mouse; with remote-desktop input (AnyDesk, TeamViewer, RustDesk: fewer, larger moves) the
+        // cursor kept snapping back and the next click landed on the dock instead of its target.
+        // Re-posting where the cursor is *now* never moves it.
         if entered {
-            unsafe {
-                let _ = SetCursorPos(cursor.x, cursor.y);
+            let mut now = POINT::default();
+            if unsafe { GetCursorPos(&mut now) }.is_ok() {
+                unsafe {
+                    let _ = SetCursorPos(now.x, now.y);
+                }
             }
         }
     }
