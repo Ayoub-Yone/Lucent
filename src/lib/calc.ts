@@ -46,7 +46,9 @@ function parse(src: string): number {
     }
     throw new Error("token");
   };
-  const unary = (): number => (eat("-") ? -unary() : eat("+") ? unary() : postfix());
+  // A leading sign binds looser than ^ (-3^2 = -9, as on paper and in other calculators); the exponent
+  // may carry its own sign (2^-2).
+  const unary = (): number => (eat("-") ? -unary() : eat("+") ? unary() : power());
   const postfix = (): number => {
     let v = primary();
     while (eat("!")) {
@@ -59,14 +61,14 @@ function parse(src: string): number {
   };
   // Right-associative power.
   const power = (): number => {
-    const base = unary();
-    return eat("^") ? base ** power() : base;
+    const base = postfix();
+    return eat("^") ? base ** unary() : base;
   };
   const product = (): number => {
-    let v = power();
+    let v = unary();
     for (;;) {
-      if (eat("*")) v *= power();
-      else if (eat("/")) v /= power();
+      if (eat("*")) v *= unary();
+      else if (eat("/")) v /= unary();
       else if (s[i] === "%" ) {
         i++;
         v /= 100;

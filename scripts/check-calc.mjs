@@ -8,6 +8,13 @@ assert.equal(v("12*(3+4)"), "84");
 assert.equal(v("2^10"), "1024");
 assert.equal(v("2^3^2"), "512");
 assert.equal(v("-3 + 5"), "2");
+// A sign binds looser than ^: -3^2 is -(3^2).
+assert.equal(v("-3^2"), "-9");
+assert.equal(v("-3^2+1"), "-8");
+assert.equal(v("(-3)^2"), "9");
+assert.equal(v("2^-2"), "0.25");
+assert.equal(v("2*-3"), "-6");
+assert.equal(v("5--2"), "7");
 assert.equal(v("0.1+0.2"), "0.3");
 assert.equal(v("1,5*2"), "3");
 assert.equal(v("sqrt(16) + abs(-2)"), "6");

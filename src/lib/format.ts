@@ -3,6 +3,7 @@
 // French number / currency conventions in `fr`; 12-hour times and US conventions in `en`.
 
 import { getLang, getLocale, t } from "../i18n";
+import { weekStart } from "./locale";
 
 const numberCache = new Map<string, Intl.NumberFormat>();
 
@@ -125,9 +126,9 @@ export function formatFullDate(date: Date): string {
   return date.toLocaleDateString(getLocale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 }
 
-/** Week starts Monday in French, Sunday in English. 0 = Sunday … 6 = Saturday. */
+/** The active locale's first day of the week (Monday in fr, de, en-GB…; Sunday in en-US). 0 = Sunday … 6 = Saturday. */
 export function firstDayOfWeek(): number {
-  return getLang() === "fr" ? 1 : 0;
+  return weekStart(getLocale());
 }
 
 /** Narrow weekday headers in week order: L M M J V S D / S M T W T F S. */

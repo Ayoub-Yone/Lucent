@@ -6,6 +6,7 @@
 
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { DEFAULT_LANG, LANGUAGES, TRANSLATIONS, type Lang, type TranslationKey } from "./translations";
+import { regionalLocale } from "../lib/locale";
 
 export { DEFAULT_LANG, LANGUAGES, type Lang, type TranslationKey };
 
@@ -34,7 +35,10 @@ export function getLang(): Lang {
 }
 
 export function localeOf(lang: Lang): string {
-  return LANGUAGES.find((l) => l.id === lang)?.locale ?? "fr-FR";
+  const base = LANGUAGES.find((l) => l.id === lang)?.locale ?? "fr-FR";
+  // The PC's region when it speaks the UI language: en-GB dates and clock for an English UI in the UK.
+  const system = typeof navigator === "undefined" ? [] : navigator.languages?.length ? navigator.languages : [navigator.language];
+  return regionalLocale(lang, base, system);
 }
 
 /** BCP 47 locale of the active language, for `Intl` and `toLocale*String`. */

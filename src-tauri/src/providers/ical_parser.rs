@@ -2,7 +2,8 @@
 //!
 //! Supports DTSTART/DTEND with UTC, TZID (IANA + common Windows zone names), floating and
 //! all-day values; RRULE expansion (DAILY / WEEKLY / MONTHLY / YEARLY with INTERVAL, COUNT,
-//! UNTIL, BYDAY incl. ordinals, BYMONTHDAY); EXDATE; RECURRENCE-ID overrides; STATUS:CANCELLED.
+//! UNTIL, BYDAY incl. ordinals, BYMONTHDAY, BYMONTH, BYSETPOS); EXDATE; RECURRENCE-ID overrides;
+//! STATUS:CANCELLED.
 
 use std::collections::{HashMap, HashSet};
 use std::io::BufReader;
@@ -206,6 +207,12 @@ struct RRule {
     until: Option<DateTime<Utc>>,
     by_day: Vec<(i32, Weekday)>,
     by_month_day: Vec<i32>,
+    /// 1..=12. Limits DAILY / WEEKLY / MONTHLY, and picks the months of a YEARLY rule (Outlook's
+    /// « second Sunday of May » is `FREQ=YEARLY;BYDAY=2SU;BYMONTH=5`).
+    by_month: Vec<u32>,
+    /// Picks occurrences by position within each period's set (`BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`:
+    /// last weekday of the month).
+    by_set_pos: Vec<i32>,
 }
 
 fn weekday(code: &str) -> Option<Weekday> {
@@ -248,7 +255,9 @@ fn parse_rrule(raw: &str, start: &EventTime) -> Option<RRule> {
                     }
                 }
             }
-            "BYMONTHDAY" => rule.by_month_day = v.split(',').filter_map(|d| d.parse().ok()).collect(),
+            "BYMONTHDAY" => rule.by_month_day = v.split(',').filter_map(|d| d.trim().parse().ok()).collect(),
+            "BYMONTH" => rule.by_month = v.split(',').filter_map(|m| m.trim().parse().ok()).filter(|m| (1..=12).contains(m)).collect(),
+            "BYSETPOS" => rule.by_set_pos = v.split(',').filter_map(|p| p.trim().parse().ok()).filter(|p: &i32| *p != 0).collect(),
             _ => {}
         }
     }
@@ -277,6 +286,61 @@ fn nth_weekday(year: i32, month: u32, ord: i32, day: Weekday) -> Option<NaiveDat
 fn add_months(year: i32, month: u32, add: i64) -> (i32, u32) {
     let total = year as i64 * 12 + (month as i64 - 1) + add;
     ((total / 12) as i32, (total % 12) as u32 + 1)
+}
+
+/// BYMONTHDAY values in one month (negative counts from the end; days the month lacks are skipped).
+fn month_days(year: i32, month: u32, by_month_day: &[i32]) -> Vec<NaiveDate> {
+    let dim = days_in_month(year, month) as i32;
+    by_month_day
+        .iter()
+        .map(|&d| if d < 0 { dim + d + 1 } else { d })
+        .filter(|day| (1..=dim).contains(day))
+        .filter_map(|day| NaiveDate::from_ymd_opt(year, month, day as u32))
+        .collect()
+}
+
+/// The candidate dates a MONTHLY rule (or one month of a YEARLY rule) yields in `year`/`month`, unsorted.
+/// BYMONTHDAY and BYDAY together intersect (« Friday the 13th »); neither falls back to `default_day`.
+fn month_dates(year: i32, month: u32, rule: &RRule, default_day: u32) -> Vec<NaiveDate> {
+    if !rule.by_month_day.is_empty() {
+        let mut dates = month_days(year, month, &rule.by_month_day);
+        if !rule.by_day.is_empty() {
+            dates.retain(|d| rule.by_day.iter().any(|&(_, wd)| d.weekday() == wd));
+        }
+        return dates;
+    }
+    if !rule.by_day.is_empty() {
+        let mut dates = Vec::new();
+        for &(ord, wd) in &rule.by_day {
+            if ord != 0 {
+                dates.extend(nth_weekday(year, month, ord, wd));
+            } else {
+                dates.extend((1..=5).filter_map(|n| nth_weekday(year, month, n, wd)));
+            }
+        }
+        return dates;
+    }
+    NaiveDate::from_ymd_opt(year, month, default_day).into_iter().collect()
+}
+
+/// Sorts one period's candidates and keeps the BYSETPOS positions (1 = first, -1 = last), if any.
+fn select_positions(mut dates: Vec<NaiveDate>, by_set_pos: &[i32]) -> Vec<NaiveDate> {
+    dates.sort_unstable();
+    dates.dedup();
+    if by_set_pos.is_empty() {
+        return dates;
+    }
+    let n = dates.len() as i32;
+    let mut picked: Vec<NaiveDate> = by_set_pos
+        .iter()
+        .filter_map(|&p| {
+            let index = if p > 0 { p - 1 } else { n + p };
+            (0..n).contains(&index).then(|| dates[index as usize])
+        })
+        .collect();
+    picked.sort_unstable();
+    picked.dedup();
+    picked
 }
 
 /// Occurrence start times (in event-local wall time) between dtstart and `window_end`.
@@ -309,11 +373,22 @@ fn expand(start: &EventTime, rule: &RRule, window_end: DateTime<Utc>) -> Vec<Eve
         out.push(candidate);
         true
     };
+    // A period that yields nothing (a 5th Monday, BYMONTH elsewhere) never calls `push`: stop once the
+    // period itself starts past the window.
+    let past_window = |date: NaiveDate| start.with_naive(date.and_time(time)).to_utc() > window_end;
+    let in_months = |date: NaiveDate| rule.by_month.is_empty() || rule.by_month.contains(&date.month());
 
     match rule.freq.as_str() {
         "DAILY" => {
+            // BYDAY / BYMONTHDAY / BYMONTH limit a daily rule (« every weekday » as FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR).
             for i in 0..MAX_ITER {
-                if !push(date0 + Duration::days(i as i64 * rule.interval), &mut out) {
+                let date = date0 + Duration::days(i as i64 * rule.interval);
+                if past_window(date) {
+                    break;
+                }
+                let day_ok = rule.by_day.is_empty() || rule.by_day.iter().any(|&(_, wd)| date.weekday() == wd);
+                let month_day_ok = rule.by_month_day.is_empty() || month_days(date.year(), date.month(), &rule.by_month_day).contains(&date);
+                if day_ok && month_day_ok && in_months(date) && !push(date, &mut out) {
                     break;
                 }
             }
@@ -327,8 +402,12 @@ fn expand(start: &EventTime, rule: &RRule, window_end: DateTime<Utc>) -> Vec<Eve
             let week0 = date0 - Duration::days(date0.weekday().num_days_from_monday() as i64);
             'weeks: for w in 0..MAX_ITER {
                 let week = week0 + Duration::weeks(w as i64 * rule.interval);
-                for off in &offsets {
-                    if !push(week + Duration::days(*off), &mut out) {
+                if past_window(week) {
+                    break;
+                }
+                let dates: Vec<NaiveDate> = offsets.iter().map(|off| week + Duration::days(*off)).filter(|d| in_months(*d)).collect();
+                for date in select_positions(dates, &rule.by_set_pos) {
+                    if !push(date, &mut out) {
                         break 'weeks;
                     }
                 }
@@ -337,53 +416,46 @@ fn expand(start: &EventTime, rule: &RRule, window_end: DateTime<Utc>) -> Vec<Eve
         "MONTHLY" => {
             'months: for m in 0..MAX_ITER {
                 let (y, mo) = add_months(date0.year(), date0.month(), m as i64 * rule.interval);
-                let mut dates: Vec<NaiveDate> = Vec::new();
-                if !rule.by_month_day.is_empty() {
-                    for &d in &rule.by_month_day {
-                        let dim = days_in_month(y, mo) as i32;
-                        let day = if d < 0 { dim + d + 1 } else { d };
-                        if let Some(date) = NaiveDate::from_ymd_opt(y, mo, day.max(1) as u32) {
-                            if day >= 1 && day <= dim {
-                                dates.push(date);
-                            }
-                        }
-                    }
-                } else if !rule.by_day.is_empty() {
-                    for &(ord, wd) in &rule.by_day {
-                        if ord != 0 {
-                            if let Some(date) = nth_weekday(y, mo, ord, wd) {
-                                dates.push(date);
-                            }
-                        } else {
-                            for n in 1..=5 {
-                                if let Some(date) = nth_weekday(y, mo, n, wd) {
-                                    dates.push(date);
-                                }
-                            }
-                        }
-                    }
-                } else if let Some(date) = NaiveDate::from_ymd_opt(y, mo, date0.day()) {
-                    dates.push(date);
+                let Some(first) = NaiveDate::from_ymd_opt(y, mo, 1) else { break };
+                if past_window(first) {
+                    break;
                 }
-                dates.sort_unstable();
-                for date in dates {
+                if !rule.by_month.is_empty() && !rule.by_month.contains(&mo) {
+                    continue;
+                }
+                for date in select_positions(month_dates(y, mo, rule, date0.day()), &rule.by_set_pos) {
                     if !push(date, &mut out) {
                         break 'months;
                     }
                 }
-                if NaiveDate::from_ymd_opt(y, mo, 1).map(|d| d.and_time(time)).is_some_and(|d| {
-                    start.with_naive(d).to_utc() > window_end
-                }) {
-                    break;
-                }
             }
         }
         "YEARLY" => {
-            for i in 0..MAX_ITER.min(500) {
+            // BYMONTH picks the months (default: DTSTART's); BYDAY / BYMONTHDAY then work as in a monthly rule
+            // inside each of them, so `BYMONTH=11;BYDAY=4TH` is the fourth Thursday of November every year.
+            let months: Vec<u32> = if rule.by_month.is_empty() { vec![date0.month()] } else { rule.by_month.clone() };
+            let plain = rule.by_day.is_empty() && rule.by_month_day.is_empty();
+            'years: for i in 0..MAX_ITER.min(500) {
                 let year = date0.year() + (i as i64 * rule.interval) as i32;
-                let Some(date) = NaiveDate::from_ymd_opt(year, date0.month(), date0.day()) else { continue };
-                if !push(date, &mut out) {
+                let Some(jan1) = NaiveDate::from_ymd_opt(year, 1, 1) else { break };
+                if past_window(jan1) {
                     break;
+                }
+                let dates: Vec<NaiveDate> = months
+                    .iter()
+                    .flat_map(|&mo| {
+                        if plain {
+                            // Same day of the month as DTSTART; a 29 February only exists in leap years.
+                            NaiveDate::from_ymd_opt(year, mo, date0.day()).into_iter().collect()
+                        } else {
+                            month_dates(year, mo, rule, date0.day())
+                        }
+                    })
+                    .collect();
+                for date in select_positions(dates, &rule.by_set_pos) {
+                    if !push(date, &mut out) {
+                        break 'years;
+                    }
                 }
             }
         }
@@ -584,6 +656,48 @@ mod tests {
         let events = parse_ics(&ics, 14).unwrap();
         assert_eq!(events.len(), 2);
         assert!(events.iter().any(|e| e.all_day));
+    }
+
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    /// Occurrence dates of `rule` from DTSTART `y-m-d` 09:00 UTC up to 1 January `end_year`.
+    fn dates(rule: &str, (y, m, d): (i32, u32, u32), end_year: i32) -> Vec<NaiveDate> {
+        let start = EventTime { naive: day(y, m, d).and_hms_opt(9, 0, 0).unwrap(), zone: Zone::Utc, all_day: false };
+        let end = Utc.from_utc_datetime(&day(end_year, 1, 1).and_hms_opt(0, 0, 0).unwrap());
+        expand(&start, &parse_rrule(rule, &start).unwrap(), end).into_iter().map(|e| e.naive.date()).collect()
+    }
+
+    #[test]
+    fn yearly_rules_use_bymonth_and_byday() {
+        // Outlook's « second Sunday of May », Thanksgiving, Memorial Day: not the DTSTART date every year.
+        assert_eq!(dates("FREQ=YEARLY;BYDAY=2SU;BYMONTH=5", (2024, 5, 12), 2028), [day(2024, 5, 12), day(2025, 5, 11), day(2026, 5, 10), day(2027, 5, 9)]);
+        assert_eq!(dates("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH", (2024, 11, 28), 2027), [day(2024, 11, 28), day(2025, 11, 27), day(2026, 11, 26)]);
+        assert_eq!(dates("FREQ=YEARLY;BYMONTH=5;BYDAY=-1MO", (2025, 5, 26), 2028), [day(2025, 5, 26), day(2026, 5, 25), day(2027, 5, 31)]);
+    }
+
+    #[test]
+    fn daily_rules_honour_byday_and_bymonth() {
+        assert_eq!(dates("FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;COUNT=4", (2026, 12, 4), 2030), [day(2026, 12, 4), day(2026, 12, 7), day(2026, 12, 8), day(2026, 12, 9)]);
+        assert_eq!(dates("FREQ=DAILY;BYMONTH=1;COUNT=3", (2026, 12, 30), 2030), [day(2027, 1, 1), day(2027, 1, 2), day(2027, 1, 3)]);
+    }
+
+    #[test]
+    fn monthly_bysetpos_and_intersection() {
+        // Last weekday of the month; Friday the 13th.
+        assert_eq!(dates("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=4", (2026, 1, 30), 2030), [day(2026, 1, 30), day(2026, 2, 27), day(2026, 3, 31), day(2026, 4, 30)]);
+        assert_eq!(dates("FREQ=MONTHLY;BYMONTHDAY=13;BYDAY=FR;COUNT=3", (2026, 1, 1), 2030), [day(2026, 2, 13), day(2026, 3, 13), day(2026, 11, 13)]);
+    }
+
+    #[test]
+    fn simple_rules_unchanged() {
+        assert_eq!(dates("FREQ=YEARLY", (2024, 2, 29), 2029), [day(2024, 2, 29), day(2028, 2, 29)]);
+        assert_eq!(dates("FREQ=MONTHLY;COUNT=3", (2026, 1, 31), 2030), [day(2026, 1, 31), day(2026, 3, 31), day(2026, 5, 31)]);
+        assert_eq!(dates("FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3", (2026, 1, 31), 2030), [day(2026, 1, 31), day(2026, 2, 28), day(2026, 3, 31)]);
+        assert_eq!(dates("FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4", (2026, 12, 2), 2030), [day(2026, 12, 2), day(2026, 12, 7), day(2026, 12, 9), day(2026, 12, 14)]);
+        assert_eq!(dates("FREQ=DAILY;UNTIL=20261203", (2026, 12, 1), 2030), [day(2026, 12, 1), day(2026, 12, 2), day(2026, 12, 3)]);
+        assert_eq!(dates("FREQ=WEEKLY", (2026, 12, 2), 2027).len(), 5);
     }
 
     #[test]
