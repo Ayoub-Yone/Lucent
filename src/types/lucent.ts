@@ -15,7 +15,7 @@ export type ThemeId =
 export type SizePreset = "xs" | "compact" | "medium" | "large";
 export type DockPosition = "bottom" | "top" | "left" | "right";
 export type TaskbarMode = "native" | "auto_hide" | "completely_hidden";
-export type Language = "fr" | "en" | "es" | "ar" | "de" | "tr" | "ja" | "pt" | "it" | "ru" | "ko" | "zh" | "nl" | "fa";
+export type Language = "fr" | "en" | "es" | "ar" | "de" | "tr" | "ja" | "pt" | "it" | "ru" | "ko" | "zh" | "nl" | "fa" | "he";
 /** « Window Animation Style » (genie.rs `Style`): "none" = instant, no transition at all. */
 export type WindowAnimationStyle = "genie" | "pop" | "glide" | "windows" | "none";
 /** Genie length preset: fast 190 ms, normal 260 ms, smooth 340 ms (other styles scale with it). */

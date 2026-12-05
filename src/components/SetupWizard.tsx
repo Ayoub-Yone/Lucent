@@ -15,7 +15,7 @@ import { ipc } from "../lib/ipc";
 import type { Language, Settings, WindowAnimationStyle } from "../types/lucent";
 
 const STEPS = 4;
-const LANGUAGE_ORDER: Language[] = ["en", "fr", "es", "pt", "de", "nl", "it", "ru", "tr", "ar", "fa", "ja", "ko", "zh"];
+const LANGUAGE_ORDER: Language[] = ["en", "fr", "es", "pt", "de", "nl", "it", "ru", "tr", "ar", "fa", "he", "ja", "ko", "zh"];
 const MOTIONS: Exclude<WindowAnimationStyle, "none">[] = ["genie", "pop", "glide", "windows"];
 const HEADS: Array<[TranslationKey, TranslationKey]> = [
   ["setup.lang.title", "setup.lang.subtitle"],

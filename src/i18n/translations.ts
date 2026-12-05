@@ -1,5 +1,5 @@
 // Every user-facing string. English is the source of truth for the key set; French lives here, the
-// other eleven languages in ./locales/<lang>.ts. Every dictionary is typed against `en`, so a missing or
+// other thirteen languages in ./locales/<lang>.ts. Every dictionary is typed against `en`, so a missing or
 // misspelled key is a compile error; `cargo test --lib i18n` also checks empty values and placeholders.
 import { es } from "./locales/es";
 import { de } from "./locales/de";
@@ -13,11 +13,12 @@ import { ko } from "./locales/ko";
 import { zh } from "./locales/zh";
 import { nl } from "./locales/nl";
 import { fa } from "./locales/fa";
+import { he } from "./locales/he";
 
 // Placeholders use `{name}` and are filled by `translate()` in ./index.tsx.
 // Backend-side strings (tray menu, native toasts) live in src-tauri/src/i18n.rs.
 
-export type Lang = "fr" | "en" | "es" | "ar" | "de" | "tr" | "ja" | "pt" | "it" | "ru" | "ko" | "zh" | "nl" | "fa";
+export type Lang = "fr" | "en" | "es" | "ar" | "de" | "tr" | "ja" | "pt" | "it" | "ru" | "ko" | "zh" | "nl" | "fa" | "he";
 
 export const LANGUAGES: Array<{ id: Lang; label: string; locale: string }> = [
   { id: "fr", label: "Français", locale: "fr-FR" },
@@ -35,6 +36,7 @@ export const LANGUAGES: Array<{ id: Lang; label: string; locale: string }> = [
   { id: "nl", label: "Nederlands", locale: "nl-NL" },
   // Gregorian calendar: Intl defaults fa to the Solar Hijri one, which the month grid does not use.
   { id: "fa", label: "فارسی", locale: "fa-IR-u-ca-gregory" },
+  { id: "he", label: "עברית", locale: "he-IL" },
 ];
 
 export const DEFAULT_LANG: Lang = "fr";
@@ -2100,4 +2102,4 @@ const fr: Dictionary = {
   "island.usbRemoved": "Clé USB retirée",
 };
 
-export const TRANSLATIONS: Record<Lang, Dictionary> = { en, fr, es, de, tr, ar, ja, pt, it, ru, ko, zh, nl, fa };
+export const TRANSLATIONS: Record<Lang, Dictionary> = { en, fr, es, de, tr, ar, ja, pt, it, ru, ko, zh, nl, fa, he };
