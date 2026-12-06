@@ -4,10 +4,10 @@
 // * Non-React code (formatters, the AutomationEngine) calls `t()` / `getLang()`, which follow the
 //   active language set by the DataHub whenever settings arrive.
 
-import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { DEFAULT_LANG, LANGUAGES, TRANSLATIONS, type Lang, type TranslationKey } from "./translations";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { DEFAULT_LANG, LANGUAGES, TRANSLATIONS, isLangLoaded, loadLang, type Lang, type TranslationKey } from "./translations";
 
-export { DEFAULT_LANG, LANGUAGES, type Lang, type TranslationKey };
+export { DEFAULT_LANG, LANGUAGES, isLangLoaded, loadLang, type Lang, type TranslationKey };
 
 export type Params = Record<string, string | number>;
 export type Translate = (key: TranslationKey, params?: Params) => string;
@@ -22,6 +22,8 @@ export function normalizeLang(value: unknown): Lang {
 
 export function setActiveLang(lang: Lang): void {
   activeLang = lang;
+  // Non-React callers (formatters, the AutomationEngine) read the English fallback until the chunk lands.
+  void loadLang(lang).catch(() => undefined);
   if (typeof document !== "undefined") {
     document.documentElement.lang = lang;
     // Arabic reads right to left: the whole UI mirrors (flex rows, text, logical CSS properties).
@@ -43,7 +45,7 @@ export function getLocale(): string {
 }
 
 export function translate(lang: Lang, key: TranslationKey, params?: Params): string {
-  const template = TRANSLATIONS[lang][key] ?? TRANSLATIONS.en[key] ?? key;
+  const template = TRANSLATIONS[lang]?.[key] ?? TRANSLATIONS.en[key] ?? key;
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) => (name in params ? String(params[name]) : match));
 }
@@ -80,7 +82,22 @@ const I18nContext = createContext<I18n>(makeI18n(DEFAULT_LANG));
 export function I18nProvider(props: { lang: Lang; children: ReactNode }) {
   // Formatters read the active language during this very render pass.
   setActiveLang(props.lang);
-  const value = useMemo(() => makeI18n(props.lang), [props.lang]);
+  // The language whose dictionary is ready. Until a lazily loaded one arrives (a local chunk, a few ms), the
+  // window keeps rendering the previous language rather than flashing English; with none yet, it waits.
+  const [ready, setReady] = useState<Lang | null>(() => (isLangLoaded(props.lang) ? props.lang : null));
+  useEffect(() => {
+    if (isLangLoaded(props.lang)) return setReady(props.lang);
+    let alive = true;
+    loadLang(props.lang)
+      .then(() => alive && setReady(props.lang))
+      // A chunk that cannot load: show the UI in English (the fallback) instead of nothing.
+      .catch(() => alive && setReady(props.lang));
+    return () => {
+      alive = false;
+    };
+  }, [props.lang]);
+  const value = useMemo(() => (ready ? makeI18n(ready) : null), [ready]);
+  if (!value) return null;
   return <I18nContext.Provider value={value}>{props.children}</I18nContext.Provider>;
 }
 
