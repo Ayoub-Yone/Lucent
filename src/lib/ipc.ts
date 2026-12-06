@@ -263,6 +263,8 @@ export interface AppEvents {
   "glass:frame": number;
   "glass:panel": number;
   "apps:foreground": number;
+  /** A top-level window appeared, disappeared, was renamed or (un)minimized (debounced in the backend): re-list running apps. */
+  "apps:changed": null;
   /** A volume arrived or was removed (USB widget re-lists). */
   "usb:changed": null;
   /** The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent. */
