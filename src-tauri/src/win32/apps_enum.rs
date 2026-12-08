@@ -64,6 +64,7 @@ pub struct AppWindow {
     pub title: String,
     pub is_minimized: bool,
     pub is_active: bool,
+    pub needs_attention: bool,
 }
 
 pub(crate) struct RawWindow {
@@ -210,7 +211,7 @@ fn is_cloaked(hwnd: HWND) -> bool {
 }
 
 /// Taskbar-eligible: visible, unowned (or WS_EX_APPWINDOW), not a tool window, not cloaked, titled.
-fn is_taskbar_window(hwnd: HWND) -> bool {
+pub(super) fn is_taskbar_window(hwnd: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || is_cloaked(hwnd) {
             return false;
@@ -535,11 +536,13 @@ pub fn list_apps() -> Vec<AppEntry> {
     let foreground = unsafe { GetForegroundWindow() };
     let fg_raw = if window_pid(foreground) == unsafe { GetCurrentProcessId() } { tracked } else { foreground.0 as isize };
 
+    let attention = sentinel::attention_windows();
     let to_window = |w: &RawWindow| AppWindow {
         hwnd: w.hwnd.0 as i64,
         title: w.title.clone(),
         is_minimized: unsafe { IsIconic(w.hwnd).as_bool() },
         is_active: w.hwnd.0 as isize == fg_raw,
+        needs_attention: attention.contains(&(w.hwnd.0 as isize)),
     };
 
     let mut used = vec![false; raw.len()];

@@ -15,7 +15,7 @@ import { useI18n } from "../i18n";
 import { clamp } from "../lib/format";
 import { useHitRegion } from "../lib/hitRegions";
 import { MAG_HEADROOM } from "../lib/magnify";
-import { ipc } from "../lib/ipc";
+import { ipc, isExtraDock } from "../lib/ipc";
 import type { AppEntry, WindowPreview } from "../types/lucent";
 
 /** Thumbnail box (CSS px); the backend renders at 2x for HiDPI. */
@@ -44,6 +44,7 @@ export function WindowPreviewCard(props: {
   const { app, anchor, onPointerEnter, onPointerLeave, onDone } = props;
   const { t } = useI18n();
   const position = useHub((s) => s.position);
+  const floating = useHub((s) => s.settings?.dockSnap === false) && !isExtraDock && (position === "top" || position === "bottom");
   const ref = useRef<HTMLDivElement | null>(null);
   const [items, setItems] = useState<WindowPreview[]>(() => cache.get(app.id) ?? app.windows.map((w) => ({ ...w, thumbnail: null })));
   const [left, setLeft] = useState<number | null>(null);
@@ -156,7 +157,7 @@ export function WindowPreviewCard(props: {
   }, [liveKey, left]);
   useEffect(() => () => void ipc.setLiveThumbnails([]).catch(() => undefined), []);
 
-  const bottom = position === "bottom";
+  const bottom = floating ? anchor.top + anchor.height / 2 >= window.innerHeight / 2 : position === "bottom";
   // Placed with a transform so the slide to a neighbouring icon runs on the compositor (`.lb-preview`).
   const style: React.CSSProperties = bottom
     ? { bottom: window.innerHeight - anchor.top, paddingBottom: LIFT }

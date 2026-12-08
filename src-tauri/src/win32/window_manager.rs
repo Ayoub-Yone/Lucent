@@ -182,11 +182,22 @@ pub fn layout_windows(app: &AppHandle) -> Option<DockLayout> {
 
     let monitor_rect = MonitorRect { x: mon_pos.x, y: mon_pos.y, width: mon_size.width, height: mon_size.height };
 
+    let floating = settings.dock_floats();
     if let Some(dock) = app.get_webview_window("dock") {
-        place(&dock, full_span(dock_geometry(monitor_rect, work.size.width, scale, dock_h, margin, edge), monitor_rect, settings.full_bar()));
+        // In free mode the webview is click-through outside its reported hit regions. It gives the
+        // pill room to move without moving the WebView2 input surface underneath the pointer.
+        let bounds = if floating {
+            monitor_rect
+        } else {
+            full_span(dock_geometry(monitor_rect, work.size.width, scale, dock_h, margin, edge), monitor_rect, settings.full_bar())
+        };
+        place(&dock, bounds);
     }
 
-    let mut bands = vec![appbar::Band::new(monitor_rect, edge, reserved_thickness(dock_h, margin, edge), scale)];
+    let mut bands = Vec::new();
+    if !floating {
+        bands.push(appbar::Band::new(monitor_rect, edge, reserved_thickness(dock_h, margin, edge), scale));
+    }
     bands.extend(sync_extra_docks(app, &settings, &monitor, edge, dock_h));
     appbar::set_bands(if settings.reserves_space() { bands } else { Vec::new() });
 
@@ -1654,11 +1665,12 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     emit_hidden(&app, hidden, auto.is_hidden());
                 }
 
-                let (enabled, auto_on, edge, dwell_on, desktop_only) = {
+                let (enabled, edge_auto_hide, edge, dwell_on, desktop_only, floating) = {
                     let s = app.state::<AppState>();
                     let s = s.settings.read();
-                    (s.hide_on_fullscreen, s.auto_hide_dock, DockEdge::parse(&s.position), s.fullscreen_dwell_reveal, s.desktop_only)
+                    (s.hide_on_fullscreen, s.auto_hide_dock, DockEdge::parse(&s.position), s.fullscreen_dwell_reveal, s.desktop_only, s.dock_floats())
                 };
+                let auto_on = edge_auto_hide && !floating;
                 // The fullscreen rule keeps its own cadence even while auto-hide polls at 35 ms.
                 if foreground_changed || last_fullscreen_check.elapsed() >= FULLSCREEN_POLL {
                     last_fullscreen_check = Instant::now();
@@ -1680,7 +1692,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                 // Edge hover never reveals the dock over a fullscreen app (aim flicks); only the opt-in
                 // long dwell peeks it, until the cursor leaves the dock again.
                 let mut cursor = POINT::default();
-                if !fullscreen || !dwell_on || unsafe { GetCursorPos(&mut cursor) }.is_err() {
+                if !fullscreen || !dwell_on || floating || unsafe { GetCursorPos(&mut cursor) }.is_err() {
                     peek = false;
                     peek_away = None;
                     dwell.reset();
@@ -1764,13 +1776,13 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                                 continue;
                             }
                             let machine = extra_auto.entry(label.clone()).or_default();
-                            let sample = if auto_on { sample_extra(&window, edge) } else { Some((AutoHideSample::default(), true)) };
+                            let sample = if edge_auto_hide { sample_extra(&window, edge) } else { Some((AutoHideSample::default(), true)) };
                             let Some((mut s, near)) = sample else { continue };
                             s.hold |= genie && !machine.is_hidden();
                             if near || matches!(machine.phase, AutoHidePhase::Leaving(_)) {
                                 auto_poll = AUTO_HIDE_POLL;
                             }
-                            match machine.step(auto_on, s, Instant::now()) {
+                            match machine.step(edge_auto_hide, s, Instant::now()) {
                                 Some(AutoHideEffect::StartHide) => {
                                     let _ = app.emit("dock:autohide-extra", (label, true));
                                 }

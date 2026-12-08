@@ -323,15 +323,6 @@ html[data-window="settings"][data-closing="true"] #root > * {
     transform: scale(1);
   }
 }
-@keyframes lb-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
 
 .lb-pop {
   /* Expo-out: arrives fast, settles softly (no overshoot wobble on a 140 ms snap). */
@@ -408,6 +399,17 @@ html[data-eco="true"] .lb-sweep {
 @media (prefers-reduced-motion: reduce) {
   .lb-dock-launch {
     animation: none !important;
+  }
+}
+
+/* Blink just the artwork so its position and the button's hit area stay fixed. */
+@keyframes lb-app-attention-flash {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-mag-icon][data-attention] {
+    animation: lb-app-attention-flash 1.2s steps(1, end) infinite;
   }
 }
 

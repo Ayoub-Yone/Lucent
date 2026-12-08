@@ -177,12 +177,23 @@ pub const MAX_CUSTOM_CSS: usize = 32 * 1024;
 /// Current settings document revision.
 pub const SCHEMA: u32 = 8;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct DockAnchor {
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub theme: String,
     pub size: String,
     pub position: String,
+    /// An undocked horizontal main bar uses a saved point within its monitor.
+    pub dock_snap: bool,
+    pub floating_dock_anchor: Option<DockAnchor>,
+    pub app_attention_flash: bool,
+    pub desktop_double_click_icons: bool,
     pub monitor: Option<String>,
     /// The screen was picked in Settings › Dock: the dock stays there instead of following the cursor to another
     /// screen's edge (auto-hide then reacts on that screen only). Off: it follows, as before.
@@ -296,6 +307,10 @@ impl Default for Settings {
             theme: "beige".into(), // the Lucent icon colour; a new install starts in Lucent, not the WinGlass glass
             size: "medium".into(),
             position: "bottom".into(),
+            dock_snap: true,
+            floating_dock_anchor: None,
+            app_attention_flash: false,
+            desktop_double_click_icons: false,
             monitor: None,
             monitor_pinned: false,
             taskbar_mode: "completely_hidden".into(),
@@ -462,6 +477,11 @@ impl Settings {
     /// The liquid-glass backdrop is captured only while the bar itself is drawn: Mode Clear removes it.
     pub fn uses_glass_capture(&self) -> bool {
         matches!(self.theme.as_str(), "liquid-glass" | "matte-glass") && !self.clear_mode
+    }
+
+    /// The free drag mode is for the main horizontal dock.
+    pub fn dock_floats(&self) -> bool {
+        !self.dock_snap && matches!(self.position.as_str(), "bottom" | "top")
     }
 
     /// The dock's band comes off the work area: « Réserver l'espace » with a dock that stays on screen.

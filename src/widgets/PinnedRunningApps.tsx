@@ -11,7 +11,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppWindow as AppWindowIcon, Clock, FolderOpen, OctagonX, Pin, PinOff, Plus, ShieldCheck, UserRound, VolumeX, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { Popover } from "../components/ui";
 import { WindowPreviewCard } from "../components/WindowPreviewCard";
@@ -119,6 +119,7 @@ const PREVIEW_GRACE_MS = 250;
 
 function AppButton(props: {
   app: AppEntry;
+  needsAttention: boolean;
   onError: (msg: string) => void;
   onHoverStart: (app: AppEntry, el: HTMLElement) => void;
   onHoverEnd: () => void;
@@ -131,7 +132,7 @@ function AppButton(props: {
   /** `translate` while an icon is dragged (this one follows the pointer, neighbours make room). */
   dragStyle?: React.CSSProperties;
 }) {
-  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle } = props;
+  const { app, needsAttention, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle } = props;
   const { t } = useI18n();
   const icon = useIcon(app.iconKey);
   const [menu, setMenu] = useState(false);
@@ -140,6 +141,7 @@ function AppButton(props: {
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
   const ref = useRef<HTMLButtonElement | null>(null);
   const running = app.windows.length > 0;
+  const attentionDescription = useId();
   const allMinimized = running && app.windows.every((w) => w.isMinimized);
 
   // macOS dock motion: the icon bounces while its app opens (click or file drop), nothing else.
@@ -307,6 +309,7 @@ function AppButton(props: {
         className="lb-icon-btn lb-focus relative flex h-full shrink-0 flex-col items-center justify-center rounded-[12px]"
         style={{ width: "calc(var(--lb-icon) + 12px)", ...dragStyle }}
         title={app.windows.length === 1 ? app.windows[0].title : app.name}
+        aria-describedby={needsAttention ? attentionDescription : undefined}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           press();
@@ -341,10 +344,15 @@ function AppButton(props: {
       >
         <span
           data-mag-icon=""
+          data-attention={needsAttention || undefined}
           className="flex items-center justify-center"
           style={{ width: "var(--lb-icon)", height: "var(--lb-icon)", ["--lb-away" as string]: away }}
           // The bounce runs until the app has a window (checked once per hop, so it always lands), 10 s at most.
-          onAnimationIteration={() => (running || Date.now() - bounceSince.current > 10_000) && setBouncing(false)}
+          onAnimationIteration={(event) => {
+            if (event.animationName === "lb-dock-launch" && (running || Date.now() - bounceSince.current > 10_000)) {
+              setBouncing(false);
+            }
+          }}
         >
           {icon ? (
             <img
@@ -373,6 +381,7 @@ function AppButton(props: {
           </span>
         )}
       </button>
+      {needsAttention && <span id={attentionDescription} hidden>{t("apps.attention")}</span>}
       <Popover anchor={ref} open={menu} onClose={() => setMenu(false)} width={260}>
         <div className="mb-1 truncate px-1 font-semibold">{app.name}</div>
         {app.windows.map((w) => (
@@ -451,6 +460,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const hovered = hover ? apps.find((a) => a.id === hover.id && a.windows.length > 0) : undefined;
 
   const settings = useSettings();
+  const attentionEnabled = settings?.appAttentionFlash === true && !preview;
   const ordered = orderApps(apps, settings?.appOrder ?? []);
   const shown = preview ? ordered : orderApps(ordered, [], settings?.appsMax ?? 0);
 
@@ -635,10 +645,11 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   useEffect(() => {
     let alive = true;
     let pending = false;
+    let attentionRefreshQueued = false;
     const load = () => {
       // No 1.5 s window enumeration while slid away (fullscreen app or auto-hide). `slidAway` re-runs
       // this effect, so the list is read the moment the dock comes back, not up to 1.5 s into view.
-      if (pending || getHub().fullscreen) return;
+      if (!alive || pending || getHub().fullscreen) return;
       pending = true;
       ipc
         .listApps()
@@ -652,23 +663,49 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           setApps(next);
         })
         .catch((e) => alive && setError(errorMessage(e)))
-        .finally(() => (pending = false));
+        .finally(() => {
+          pending = false;
+          if (attentionRefreshQueued) {
+            attentionRefreshQueued = false;
+            load();
+          }
+        });
     };
     load();
     const timer = window.setInterval(load, 1500);
     const off = subscribe("apps:foreground", () => window.setTimeout(load, 60));
+    const offAttention = attentionEnabled
+      ? subscribe("apps:attention-changed", () => {
+          if (pending) attentionRefreshQueued = true;
+          else load();
+        })
+      : undefined;
     return () => {
       alive = false;
       window.clearInterval(timer);
       off();
+      offAttention?.();
     };
-  }, [preview, reloadKey, slidAway]);
+  }, [attentionEnabled, preview, reloadKey, slidAway]);
 
   return (
     <div className={`flex shrink-0 items-center ${vertical ? "w-full flex-col" : "h-full"}`} title={error ?? undefined}>
       <div ref={stripRef} data-mag-group="apps" className={`flex items-center gap-[2px] ${vertical ? "w-full flex-col" : "h-full"}`}>
         {shown.map((app, i) => (
-          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} drag={handlers} dragStyle={dragStyle(i, app.id)} />
+          <AppButton
+            key={app.id}
+            app={app}
+            needsAttention={attentionEnabled && app.windows.some((w) => w.needsAttention)}
+            onError={setError}
+            onHoverStart={hoverStart}
+            onHoverEnd={scheduleClose}
+            onDismissPreview={dismissPreview}
+            onChanged={reload}
+            dropTarget={dropId === app.id}
+            dropCount={drops[app.id] ?? 0}
+            drag={handlers}
+            dragStyle={dragStyle(i, app.id)}
+          />
         ))}
         {apps.length === 0 && <div className="whitespace-nowrap px-2 lb-muted">{t("apps.none")}</div>}
       </div>

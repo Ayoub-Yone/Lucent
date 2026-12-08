@@ -13,6 +13,7 @@ import {
   PanelRight,
   PanelTop,
   Bug,
+  GripVertical,
   Power,
   Ruler,
   Settings as SettingsIcon,
@@ -29,7 +30,8 @@ import { createPortal } from "react-dom";
 import { getHub, useHub } from "../engine/DataHub";
 import { APP_ICON_THEMES, GLASS_TINTS, SIZE_ORDER, SIZES, THEMES, THEME_ORDER, concentric, frostPreset } from "../engine/ThemeEngine";
 import { LANGUAGES, useI18n } from "../i18n";
-import { pushDragCapture, useHitRegion } from "../lib/hitRegions";
+import { pushDragCapture, scheduleHitFlush, useHitRegion } from "../lib/hitRegions";
+import { dockAnchorForMove } from "../lib/dockPosition";
 import { GLASS_BULGE, MAG_HEADROOM, attachMagnifier } from "../lib/magnify";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { broadcast, ipc, isExtraDock, subscribe, type HitRect } from "../lib/ipc";
@@ -60,6 +62,7 @@ type Drag =
 
 /** How far the music tile must be pulled out of the bar to detach. */
 const TEAR_DISTANCE = 50;
+const DOCK_MOVE_KEYS: Record<string, [number, number]> = { ArrowLeft: [-12, 0], ArrowRight: [12, 0], ArrowUp: [0, -12], ArrowDown: [0, 12] };
 /** A left / right dock is this much thicker than the size preset's horizontal bar. */
 const SIDE_SCALE = 1.25;
 /** Live glass still without a desktop frame after this long: no capture on this PC, show the readable smoke. */
@@ -116,6 +119,17 @@ interface Pending {
   release: (() => void) | null;
 }
 
+function isFloatingDragSurface(target: Element): boolean {
+  const control = target.closest(
+    "button, a, input, textarea, select, label, [role='button'], [role='link'], [role='slider'], [tabindex], [contenteditable], [data-no-drag]",
+  );
+  if (control) return false;
+  const widget = target.closest("[data-instance]");
+  // The app strip has its own buttons with real gaps between them. For other widgets,
+  // leave their inner surfaces to the widget's click, drag or media-tear handlers.
+  return !widget || target === widget || widget.getAttribute("data-widget") === "apps";
+}
+
 function swallowNextClick(): void {
   const stop = (e: MouseEvent) => {
     e.stopPropagation();
@@ -134,6 +148,11 @@ export function DockContainer() {
   const position = useHub((s) => s.position);
   // Left / right: a column as thin as the bar is tall, square tiles, like a taskbar docked to a side.
   const vertical = position === "left" || position === "right";
+  const floating = !isExtraDock && !vertical && settings?.dockSnap === false;
+  const [dragAnchor, setDragAnchor] = useState<{ x: number; y: number } | null>(null);
+  const anchor = dragAnchor ?? settings?.floatingDockAnchor ?? { x: 0.5, y: position === "top" ? 0 : 1 };
+  const anchorX = 100 * clamp(anchor.x, 0, 1);
+  const anchorY = 100 * clamp(anchor.y, 0, 1);
   const fullscreen = useHub((s) => s.fullscreen);
   // « Distance du bord »: the backend sized the window with this margin (`dock:layout`), the setting until it says.
   // « Pleine largeur »: a top / bottom bar across the whole edge, flush with it, square corners (like the taskbar).
@@ -146,6 +165,64 @@ export function DockContainer() {
   const [glassActive, setGlassActive] = useState(false);
 
   const pillRef = useRef<HTMLDivElement | null>(null);
+  const floatDrag = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    bounds: DOMRect;
+    release: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (floating) scheduleHitFlush();
+  }, [floating, anchorX, anchorY]);
+  useEffect(() => () => {
+    floatDrag.current?.release();
+    floatDrag.current = null;
+  }, [floating]);
+
+  const moveAnchor = (bounds: DOMRect, dx: number, dy: number) =>
+    dockAnchorForMove(bounds, { width: window.innerWidth, height: window.innerHeight }, dx, dy);
+
+  const saveAnchor = (point: { x: number; y: number }) => {
+    void patchSettings((s) => ({ ...s, floatingDockAnchor: point })).catch(() => undefined);
+    setDragAnchor(null);
+  };
+
+  const startFloatDrag = (e: ReactPointerEvent<HTMLElement>) => {
+    const bounds = pillRef.current?.getBoundingClientRect();
+    if (e.button !== 0 || !e.isPrimary || !bounds || floatDrag.current) return;
+    e.stopPropagation();
+    const pointerId = e.pointerId;
+    const x = e.clientX;
+    const y = e.clientY;
+    e.currentTarget.setPointerCapture(pointerId);
+    const release = pushDragCapture((event) => {
+      if (event instanceof PointerEvent && event.pointerId !== pointerId) return;
+      if (!floatDrag.current) return;
+      floatDrag.current = null;
+      release();
+      if (event instanceof PointerEvent && event.type === "pointerup") {
+        const dx = event.clientX - x;
+        const dy = event.clientY - y;
+        if (Math.hypot(dx, dy) >= 3) {
+          saveAnchor(moveAnchor(bounds, dx, dy));
+          return;
+        }
+      }
+      setDragAnchor(null);
+    });
+    floatDrag.current = { pointerId, x, y, bounds, release };
+  };
+
+  const moveFloatDrag = (e: ReactPointerEvent<HTMLElement>) => {
+    const press = floatDrag.current;
+    if (!press || press.pointerId !== e.pointerId || (e.buttons & 1) === 0) return;
+    e.stopPropagation();
+    const dx = e.clientX - press.x;
+    const dy = e.clientY - press.y;
+    if (Math.hypot(dx, dy) >= 3 || dragAnchor) setDragAnchor(moveAnchor(press.bounds, dx, dy));
+  };
 
   // Alt+Space on a dock with no Search widget shown: the search opens as a palette over the bar.
   const [searchPalette, setSearchPalette] = useState(false);
@@ -182,7 +259,8 @@ export function DockContainer() {
               : edge === "top" ? m.top < band
               : edge === "left" ? m.left < band
               : m.right > window.innerWidth - band;
-            if (nearBar || atEdge) void broadcast("miniplayer:attach", null);
+            const freePosition = !isExtraDock && (edge === "top" || edge === "bottom") && getHub().settings?.dockSnap === false;
+          if (nearBar || (!freePosition && atEdge)) void broadcast("miniplayer:attach", null);
           })
           .catch(() => undefined);
       }),
@@ -277,7 +355,7 @@ export function DockContainer() {
     let sent: number[] | null = null;
     const report = (force = false) => {
       // Nothing is captured while hidden behind a fullscreen app.
-      if (getHub().fullscreen) return;
+      if (getHub().fullscreen || floatDrag.current) return;
       // Sliding in / out or snap-dragged, the pill is not where it rests: its transformed box sent a wrong capture
       // rect for up to 2 s. Skipped; `transitionend` reports the resting box.
       if (!new DOMMatrixReadOnly(getComputedStyle(pill).transform).isIdentity) return;
@@ -305,7 +383,7 @@ export function DockContainer() {
       off();
       window.clearInterval(t);
     };
-  }, [glass, liveHere, position, settings?.size]);
+  }, [glass, liveHere, position, settings?.size, floating, settings?.floatingDockAnchor?.x, settings?.floatingDockAnchor?.y]);
 
   // ------------------------------------------------------------ strip edge fade
 
@@ -373,14 +451,23 @@ export function DockContainer() {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || drag) return;
-    const target = e.target as HTMLElement;
+    const target = e.target;
+    if (!(target instanceof Element) || !e.currentTarget.contains(target)) return;
+    if (floating && isFloatingDragSurface(target)) {
+      startFloatDrag(e);
+      return;
+    }
     if (target.closest("input, textarea, [data-no-drag]")) return;
-    // An app icon moves on its own (PinnedRunningApps); a vertical pull on it still snaps the dock.
+    // An app icon moves on its own (PinnedRunningApps); a vertical pull can snap a docked bar.
     const itemEl = target.closest("[data-app-id]") ? null : target.closest<HTMLElement>("[data-instance]");
     pending.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, itemId: itemEl?.dataset.instance ?? null, started: false, release: null };
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (floatDrag.current) {
+      moveFloatDrag(e);
+      return;
+    }
     const p = pending.current;
     // A side dock is placed from Settings / the menu: no reorder or edge-snap drags there.
     if (!p || !layout || vertical) return;
@@ -408,7 +495,7 @@ export function DockContainer() {
         const rects = layout.map((it) => itemRefs.current.get(it.instanceId)?.getBoundingClientRect() ?? new DOMRect());
         const from = layout.findIndex((it) => it.instanceId === p.itemId);
         setDrag({ kind: "reorder", id: p.itemId, from, to: from, dx, rects, settling: false });
-      } else if (vertical) {
+      } else if (vertical && !floating) {
         setDrag({ kind: "snap", dy, screenY: e.screenY });
       } else {
         // Horizontal drag on the pill background: nothing to reorder.
@@ -624,13 +711,19 @@ export function DockContainer() {
   const ambientVars = Object.fromEntries([0, 1, 2].map((i) => [`--lb-amb-${i + 1}`, ambient[i] ?? ambient[0] ?? "transparent"]));
   const pillStyle: CSSProperties = {
     ...ambientVars,
+    ...(floating && {
+      position: "absolute",
+      left: `${anchorX}%`,
+      top: `${anchorY}%`,
+      translate: `${-anchorX}% ${-anchorY}%`,
+    }),
     ["--lb-radius" as string]: `${dockRadius}px`,
     ["--lb-card-radius" as string]: `${concentric(dockRadius, size.padding)}px`,
     // Side dock: 25 % thicker than the preset (square tiles and icons grow with it; Large = 72.5 px, inside
     // the backend's 80 px VERTICAL_THICKNESS column).
     ...(vertical && { ["--lb-height" as string]: `${size.height * SIDE_SCALE}px`, ["--lb-icon" as string]: `${Math.round(size.icon * SIDE_SCALE)}px` }),
     height: vertical ? undefined : "var(--lb-height)",
-    width: vertical ? "var(--lb-height)" : full ? "100%" : undefined,
+    width: vertical ? "var(--lb-height)" : full ? "100%" : floating ? "max-content" : undefined,
     justifyContent: full ? "center" : undefined,
     padding: vertical ? "var(--lb-padding-x) var(--lb-padding)" : "var(--lb-padding) var(--lb-padding-x)",
     maxWidth: "100%",
@@ -666,6 +759,7 @@ export function DockContainer() {
     <div
       className="pointer-events-none flex h-full w-full justify-center"
       style={{
+        position: floating ? "relative" : undefined,
         alignItems: vertical ? "center" : position === "bottom" ? "flex-end" : "flex-start",
         justifyContent: vertical ? (position === "left" ? "flex-start" : "flex-end") : undefined,
         paddingBottom: position === "bottom" ? edgeGap : 0,
@@ -712,6 +806,27 @@ export function DockContainer() {
           // nothing of ours is drawn and a maximized browser keeps its video controls.
           style={{ [position]: 0, [INNER_SIDE[position]]: -MAG_HEADROOM }}
         />
+        {floating && (
+          <button
+            type="button"
+            data-no-drag
+            aria-label={t("dock.dragHandle")}
+            title={t("dock.dragHandle")}
+            className="lb-focus lb-muted flex h-full w-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md border-0 bg-transparent active:cursor-grabbing"
+            onPointerDown={startFloatDrag}
+            onPointerMove={moveFloatDrag}
+            onKeyDown={(e) => {
+              const bounds = pillRef.current?.getBoundingClientRect();
+              if (!bounds) return;
+              const delta = DOCK_MOVE_KEYS[e.key];
+              if (!delta) return;
+              e.preventDefault();
+              saveAnchor(moveAnchor(bounds, delta[0], delta[1]));
+            }}
+          >
+            <GripVertical size={16} aria-hidden />
+          </button>
+        )}
         <WindowsButton />
         <LiveIsland position={position} />
         <div ref={magLabelRef} className="lb-mag-label" style={position === "bottom" ? { bottom: `calc(100% + ${MAG_HEADROOM}px)` } : { top: `calc(100% + ${MAG_HEADROOM}px)` }} />
@@ -781,7 +896,7 @@ export function DockContainer() {
           x={menu.x}
           y={menu.y}
           items={menuItems(menu.instanceId)}
-          preferUp={position === "bottom"}
+          preferUp={floating ? anchorY >= 50 : position === "bottom"}
           onClose={() => setMenu(null)}
         />
       )}

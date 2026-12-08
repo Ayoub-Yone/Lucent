@@ -5,15 +5,18 @@
 //! * WM_QUERYENDSESSION / WM_ENDSESSION (logoff / shutdown) -> restore taskbar
 //! * "TaskbarCreated" broadcast (Explorer restart) -> re-apply taskbar mode
 //! * EVENT_SYSTEM_FOREGROUND WinEvent hook -> last external foreground window
+//! * SHELLHOOK -> per-window taskbar attention requests
 //! * opt-in Alt+Space search hotkey (`searchHotkey`), registered and released on this thread
 //! * the work-area appbars of « Réserver l'espace » (appbar.rs), which need a thread that pumps messages
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 
-use once_cell::sync::OnceCell;
+use once_cell::sync::{Lazy, OnceCell};
+use parking_lot::Mutex;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_SPACE,
@@ -25,11 +28,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
     SetLayeredWindowAttributes, ShowWindow, SW_SHOWNOACTIVATE, DestroyWindow, PostThreadMessageW, WM_QUIT, WM_DEVICECHANGE,
     DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP,
+    DeregisterShellHookWindow, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
+    RegisterShellHookWindow,
 };
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification, UnregisterPowerSettingNotification};
 
-use super::brightness;
+use super::{apps_enum, brightness};
 
 /// `dbt.h`: a device (here a volume, broadcast to every top-level window) arrived / was removed.
 const DBT_DEVICEARRIVAL: u32 = 0x8000;
@@ -46,6 +51,12 @@ const WM_APP_APPBARS: u32 = WM_APP + 0x30;
 /// Register (wParam 1) or release (0) Alt+Space on this thread: a hotkey belongs to the thread of its window.
 const WM_APP_SEARCH_HOTKEY: u32 = WM_APP + 0x32;
 
+// Shell hook codes from WinUser.h.
+const HSHELL_WINDOWCREATED: usize = 1;
+const HSHELL_WINDOWDESTROYED: usize = 2;
+const HSHELL_WINDOWREPLACED: usize = 13;
+const HSHELL_FLASH: usize = 0x8006;
+
 #[derive(Debug, Clone, Copy)]
 pub enum SentinelEvent {
     EmergencyRestore,
@@ -58,6 +69,7 @@ pub enum SentinelEvent {
     /// The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent.
     BrightnessChanged(u32),
     ForegroundChanged(isize),
+    AppAttentionChanged,
     /// Alt+Space (`searchHotkey`): open Lucent search.
     SearchHotkey,
     /// Ctrl+Alt+Shift+B: snapshot Lucent's state, then open the bug report.
@@ -68,6 +80,7 @@ type Callback = Box<dyn Fn(SentinelEvent) + Send + Sync>;
 
 static CALLBACK: OnceCell<Callback> = OnceCell::new();
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+static SHELL_HOOK_MSG: AtomicU32 = AtomicU32::new(0);
 static LAST_EXTERNAL_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 /// Sentinel thread id (0 = not running), for `stop`.
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -77,6 +90,85 @@ static HWND_SENTINEL: AtomicIsize = AtomicIsize::new(0);
 static SEARCH_WANTED: AtomicBool = AtomicBool::new(false);
 /// 0 off, 1 registered, 2 another program holds Alt+Space (PowerToys Run, a launcher).
 static SEARCH_STATE: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WindowIdentity {
+    process: u32,
+    thread: u32,
+}
+
+impl WindowIdentity {
+    fn read(hwnd: HWND) -> Option<Self> {
+        let mut process = 0;
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+        (thread != 0 && process != 0).then_some(Self { process, thread })
+    }
+}
+
+#[derive(Default)]
+struct Attention {
+    enabled: bool,
+    pending: HashMap<isize, WindowIdentity>,
+}
+
+static ATTENTION: Lazy<Mutex<Attention>> = Lazy::new(|| Mutex::new(Attention::default()));
+
+pub fn set_app_attention_flash(enabled: bool) {
+    let mut state = ATTENTION.lock();
+    state.enabled = enabled;
+    if !enabled && !state.pending.is_empty() {
+        state.pending.clear();
+        drop(state);
+        dispatch(SentinelEvent::AppAttentionChanged);
+    }
+}
+
+/// A snapshot for the dock's normal window list, checked against current window ownership.
+pub(super) fn attention_windows() -> HashSet<isize> {
+    let mut state = ATTENTION.lock();
+    if !state.pending.is_empty() {
+        let foreground = unsafe { GetForegroundWindow() }.0 as isize;
+        state.pending.retain(|&handle, identity| {
+            handle != foreground
+                && WindowIdentity::read(HWND(handle as *mut _)) == Some(*identity)
+        });
+    }
+    state.pending.keys().copied().collect()
+}
+
+fn forget_attention(hwnd: HWND) -> bool {
+    ATTENTION.lock().pending.remove(&(hwnd.0 as isize)).is_some()
+}
+
+fn record_attention(hwnd: HWND) -> bool {
+    if !ATTENTION.lock().enabled {
+        return false;
+    }
+    let Some(identity) = WindowIdentity::read(hwnd) else { return false };
+    if identity.process == unsafe { GetCurrentProcessId() }
+        || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd
+        || !apps_enum::is_taskbar_window(hwnd)
+    {
+        return false;
+    }
+
+    let mut state = ATTENTION.lock();
+    if !state.enabled
+        || WindowIdentity::read(hwnd) != Some(identity)
+        || unsafe { GetForegroundWindow() } == hwnd
+    {
+        return false;
+    }
+    state.pending.insert(hwnd.0 as isize, identity) != Some(identity)
+}
+
+fn register_attention_hook(hwnd: HWND) {
+    if SHELL_HOOK_MSG.load(Ordering::Relaxed) == 0
+        || !unsafe { RegisterShellHookWindow(hwnd) }.as_bool()
+    {
+        eprintln!("[lucent] could not register the shell hook for app attention");
+    }
+}
 
 /// Let the sentinel thread apply the wanted appbars (no-op until it runs; it syncs once at start).
 pub fn post_appbar_sync() {
@@ -184,7 +276,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         _ => {
             let created = TASKBAR_CREATED_MSG.load(Ordering::SeqCst);
             if created != 0 && msg == created {
+                let _ = unsafe { DeregisterShellHookWindow(hwnd) };
+                register_attention_hook(hwnd);
                 dispatch(SentinelEvent::TaskbarRecreated);
+                return LRESULT(0);
+            }
+            let shell = SHELL_HOOK_MSG.load(Ordering::Relaxed);
+            if shell != 0 && msg == shell {
+                let target = HWND(lparam.0 as *mut _);
+                let changed = match wparam.0 {
+                    HSHELL_FLASH => record_attention(target),
+                    // Creation also invalidates any old entry for a recycled HWND.
+                    HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_WINDOWREPLACED => {
+                        forget_attention(target)
+                    }
+                    _ => false,
+                };
+                if changed {
+                    dispatch(SentinelEvent::AppAttentionChanged);
+                }
                 return LRESULT(0);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -204,6 +314,10 @@ unsafe extern "system" fn foreground_hook(
     // OBJID_WINDOW == 0; WINEVENT_SKIPOWNPROCESS already filters lucent's own windows.
     if id_object == 0 && !hwnd.is_invalid() {
         LAST_EXTERNAL_FOREGROUND.store(hwnd.0 as isize, Ordering::SeqCst);
+        // The WinEvent identifies the exact window that really entered the foreground.
+        if forget_attention(hwnd) {
+            dispatch(SentinelEvent::AppAttentionChanged);
+        }
         dispatch(SentinelEvent::ForegroundChanged(hwnd.0 as isize));
     }
 }
@@ -236,6 +350,7 @@ pub fn start(callback: Callback) {
             };
             RegisterClassW(&wc);
             TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::SeqCst);
+            SHELL_HOOK_MSG.store(RegisterWindowMessageW(w!("SHELLHOOK")), Ordering::Relaxed);
 
             // A real top-level window: HWND_MESSAGE windows do not receive WM_QUERYENDSESSION or
             // broadcast messages such as TaskbarCreated. It is *visible* (1x1, fully transparent,
@@ -264,6 +379,7 @@ pub fn start(callback: Callback) {
 
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            register_attention_hook(hwnd);
 
             if let Err(err) = RegisterHotKey(
                 Some(hwnd),
@@ -313,6 +429,7 @@ pub fn start(callback: Callback) {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_RESTORE_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SEARCH_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_REPORT_ID);
+            let _ = DeregisterShellHookWindow(hwnd);
             let _ = DestroyWindow(hwnd);
         })
         .expect("spawn sentinel thread");

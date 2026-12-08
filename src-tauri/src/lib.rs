@@ -350,6 +350,9 @@ pub fn run() {
             win32::appbar::repair_from_persisted();
             win32::sentinel::set_search_hotkey(settings.search_hotkey);
 
+            sentinel::set_app_attention_flash(settings.app_attention_flash);
+            win32::desktop_icons::set_double_click_enabled(settings.desktop_double_click_icons);
+
             window_manager::layout_windows(&handle);
             // The toast window is created by the first toast (`window_manager::push_toast`).
             if let Some(window) = handle.get_webview_window("dock") {
@@ -397,6 +400,9 @@ pub fn run() {
                 }
                 SentinelEvent::BrightnessChanged(percent) => {
                     let _ = sentinel_handle.emit("brightness:changed", percent);
+                }
+                SentinelEvent::AppAttentionChanged => {
+                    window_manager::emit_to_docks(&sentinel_handle, "apps:attention-changed", ());
                 }
                 SentinelEvent::ForegroundChanged(hwnd) => {
                     // Alt+Tab / Win key out of a fullscreen game: re-evaluate the dock right now.
@@ -447,6 +453,7 @@ pub fn run() {
                 win32::exit_log("run loop exit");
                 // Global hooks go before the process: each is removed on the thread that set it.
                 win32::genie::set_title_bar_hook(false);
+                win32::desktop_icons::set_double_click_enabled(false);
                 win32::win_key::set_enabled(_app, None);
                 sentinel::stop();
             }

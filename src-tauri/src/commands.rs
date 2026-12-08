@@ -57,9 +57,16 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
         || previous.dock_all_monitors != settings.dock_all_monitors
         || previous.dock_offset != settings.dock_offset
         || previous.full_width != settings.full_width
+        || previous.dock_snap != settings.dock_snap
         || previous.reserves_space() != settings.reserves_space()
     {
         window_manager::relayout_and_broadcast(&app);
+    }
+    if previous.app_attention_flash != settings.app_attention_flash {
+        crate::win32::sentinel::set_app_attention_flash(settings.app_attention_flash);
+    }
+    if previous.desktop_double_click_icons != settings.desktop_double_click_icons {
+        crate::win32::desktop_icons::set_double_click_enabled(settings.desktop_double_click_icons);
     }
     if previous.search_hotkey != settings.search_hotkey {
         crate::win32::sentinel::set_search_hotkey(settings.search_hotkey);
