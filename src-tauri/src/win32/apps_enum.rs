@@ -529,6 +529,52 @@ mod order_tests {
     }
 }
 
+/// Install folder (lower-case) of an app that lives in one folder per version, like Discord and Slack:
+/// `<root>\Update.exe` (what their shortcuts start) or `<root>\app-1.0.9\Discord.exe` (what runs, moves every update).
+fn versioned_root(exe: &str) -> Option<String> {
+    let path = Path::new(exe);
+    let dir = path.parent()?;
+    let root = if path.file_name()?.eq_ignore_ascii_case("Update.exe") {
+        dir
+    } else {
+        let folder = dir.file_name()?.to_str()?.to_ascii_lowercase();
+        folder.strip_prefix("app-")?.starts_with(|c: char| c.is_ascii_digit()).then(|| dir.parent()).flatten()?
+    };
+    Some(root.to_string_lossy().to_ascii_lowercase())
+}
+
+/// The same app installed in versioned folders, whatever the version (or its `Update.exe` starter).
+pub fn same_install(a: &str, b: &str) -> bool {
+    let name = |p: &str| Path::new(p).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let (na, nb) = (name(a), name(b));
+    (na == nb || na == "update.exe" || nb == "update.exe") && versioned_root(a).is_some_and(|r| Some(r) == versioned_root(b))
+}
+
+/// Same executable, or the same app at another version.
+pub fn same_app(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || same_install(a, b)
+}
+
+/// A pinned `app-1.0.8\Discord.exe` that an update removed -> the newest version's. Any other path comes back as is.
+fn current_exe(path: &str) -> String {
+    let p = Path::new(path);
+    if !path.to_ascii_lowercase().ends_with(".exe") || p.exists() {
+        return path.to_string();
+    }
+    let newest = || {
+        versioned_root(path)?;
+        let file = p.file_name()?;
+        std::fs::read_dir(p.parent()?.parent()?)
+            .ok()?
+            .flatten()
+            .filter(|d| d.file_name().to_string_lossy().to_ascii_lowercase().starts_with("app-"))
+            .map(|d| d.path().join(file))
+            .filter(|exe| exe.is_file())
+            .max_by_key(|exe| std::fs::metadata(exe).and_then(|m| m.modified()).ok())
+    };
+    newest().map(|exe| exe.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
 pub fn list_apps() -> Vec<AppEntry> {
     let raw = enumerate_windows();
     let tracked = sentinel::last_external_foreground();
@@ -545,7 +591,15 @@ pub fn list_apps() -> Vec<AppEntry> {
     let mut used = vec![false; raw.len()];
     let mut out = Vec::new();
 
+    let mut installs: Vec<String> = Vec::new();
     for pin in pins() {
+        // Pinned again after an update moved it: one icon.
+        if let Some(exe) = pin.exe.as_deref().filter(|e| versioned_root(e).is_some()) {
+            if installs.iter().any(|seen| same_install(seen, exe)) {
+                continue;
+            }
+            installs.push(exe.to_string());
+        }
         let pin_aumid = pin.target.strip_prefix(super::app_search::APPS_FOLDER_PREFIX);
         let mut windows = Vec::new();
         for (i, w) in raw.iter().enumerate() {
@@ -618,7 +672,7 @@ fn pin_claims(pin_exe: Option<&str>, pin_aumid: Option<&str>, w: &RawWindow) -> 
     let aumid_is = |id: Option<&str>| matches!((pin_aumid, id), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
     match w.app_id.as_deref() {
         Some(id) => aumid_is(Some(id)),
-        None => pin_exe.is_some_and(|e| e.eq_ignore_ascii_case(&w.exe)) || aumid_is(w.aumid.as_deref()),
+        None => pin_exe.is_some_and(|e| same_app(e, &w.exe)) || aumid_is(w.aumid.as_deref()),
     }
 }
 
@@ -919,6 +973,9 @@ pub fn icon_data_url(key: &str) -> Option<String> {
     if let Some(hit) = ICON_CACHE.lock().get(key) {
         return Some(hit);
     }
+    let asked = key;
+    let key = current_exe(key);
+    let key = key.as_str();
     let png = if let Some(raw) = key.strip_prefix("hwnd:") {
         raw.parse::<i64>().ok().and_then(|h| {
             // Window icons are owned by the window; never destroy them.
@@ -957,7 +1014,7 @@ pub fn icon_data_url(key: &str) -> Option<String> {
         png
     };
     let url = png.map(|bytes| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))?;
-    ICON_CACHE.lock().insert(key.to_string(), url.clone());
+    ICON_CACHE.lock().insert(asked.to_string(), url.clone());
     Some(url)
 }
 
@@ -1039,7 +1096,7 @@ pub fn new_window_flag(exe: &str) -> Option<&'static str> {
 /// switch, after the arguments of its pinned shortcut (the profile it opens); any other app is started again, and a
 /// single-instance one shows its own window through its usual hand-off. `target` is validated by the caller.
 pub fn launch_new_window(target: &str) -> Result<(), String> {
-    let target = target.to_string();
+    let target = current_exe(target);
     on_launch_thread(move || {
         unsafe {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -1280,6 +1337,8 @@ fn on_launch_thread(job: impl FnOnce() -> Result<(), String> + Send + 'static) -
 const LAUNCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn launch_on_sta(target: &str) -> Result<(), String> {
+    let target = current_exe(target);
+    let target = target.as_str();
     // The click on the dock was the last input, so this process may set the foreground: pass that
     // right on. The dock is never activated, and a consent prompt or window requested from the
     // background only flashes a button on the (hidden) taskbar: the "nothing happens" launch bug.
@@ -1473,7 +1532,29 @@ mod tests {
 
 #[cfg(test)]
 mod aumid_tests {
-    use super::{RawWindow, own_app_id, pin_claims};
+    use super::{RawWindow, current_exe, own_app_id, pin_claims, same_app};
+
+    /// Two Discord icons: the pin held Update.exe or last version's folder, the window ran from the new one.
+    #[test]
+    fn an_updated_app_keeps_its_pin() {
+        let running = r"C:\Users\me\AppData\Local\Discord\app-1.0.9212\Discord.exe";
+        assert!(same_app(r"C:\Users\me\AppData\Local\Discord\app-1.0.9211\Discord.exe", running));
+        assert!(same_app(r"c:\users\me\appdata\local\discord\update.exe", running));
+        assert!(!same_app(r"C:\Users\me\AppData\Local\DiscordPTB\app-1.0.9211\Discord.exe", running));
+        assert!(!same_app(r"C:\Users\me\AppData\Local\Discord\app-1.0.9211\Helper.exe", running));
+        assert!(!same_app(r"C:\Games\app-data\Discord.exe", running));
+        assert!(!same_app(r"C:\A\tool.exe", r"C:\B\tool.exe"));
+
+        let root = std::env::temp_dir().join(format!("lucent-versions-{}", std::process::id()));
+        let exe = |v: &str| root.join(format!("app-{v}")).join("Thing.exe");
+        std::fs::create_dir_all(exe("1.0.9").parent().unwrap()).unwrap();
+        std::fs::write(exe("1.0.9"), b"").unwrap();
+        let now = exe("1.0.9").to_string_lossy().into_owned();
+        assert_eq!(current_exe(&exe("1.0.8").to_string_lossy()), now);
+        assert_eq!(current_exe(&now), now);
+        assert_eq!(current_exe(r"C:\nowhere\gone.exe"), r"C:\nowhere\gone.exe");
+        std::fs::remove_dir_all(root).unwrap();
+    }
     use windows::Win32::Foundation::HWND;
 
     #[test]

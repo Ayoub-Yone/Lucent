@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, GetShellWindow, IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
 use windows::core::w;
 
@@ -81,15 +81,33 @@ fn read_persisted() -> Option<u32> {
     serde_json::from_str::<PersistedState>(&text).ok().map(|p| p.original_state)
 }
 
+/// Explorer's own `Shell_TrayWnd`. Lucent's tray host (`tray_host`) and other shells own windows of that class too,
+/// above it: the real one belongs to the desktop's process.
+pub fn primary() -> Option<HWND> {
+    let shell = unsafe { GetShellWindow() };
+    let shell_pid = if shell.is_invalid() { 0 } else { super::apps_enum::window_pid(shell) };
+    let mut after: Option<HWND> = None;
+    // Bounded like the loop below.
+    for _ in 0..16 {
+        let hwnd = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) }.ok().filter(|h| !h.is_invalid())?;
+        if shell_pid != 0 && super::apps_enum::window_pid(hwnd) == shell_pid {
+            return Some(hwnd);
+        }
+        after = Some(hwnd);
+    }
+    None
+}
+
+/// Lucent stands in for the taskbar (hidden or auto-hidden) and is not quitting.
+pub fn replaced() -> bool {
+    !QUITTING.load(Ordering::SeqCst) && CURRENT_MODE.load(Ordering::SeqCst) != 0
+}
+
 /// Primary `Shell_TrayWnd` followed by every `Shell_SecondaryTrayWnd`.
 pub fn find_taskbars() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe {
-        if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            if !primary.is_invalid() {
-                out.push(primary);
-            }
-        }
+        out.extend(primary());
         let mut after: Option<HWND> = None;
         // Bounded loop: no machine has more than a few dozen monitors.
         for _ in 0..64 {
@@ -106,7 +124,7 @@ pub fn find_taskbars() -> Vec<HWND> {
 }
 
 fn appbar_data() -> APPBARDATA {
-    let primary = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    let primary = primary().unwrap_or_default();
     APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
         hWnd: primary,

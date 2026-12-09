@@ -140,6 +140,7 @@ export const ipc = {
   getBrightness: () => invoke<BrightnessDisplay[]>("get_brightness"),
   setBrightness: (id: string, percent: number) => invoke<BrightnessDisplay>("set_brightness", { id, percent: Math.round(Math.min(100, Math.max(0, percent))) }),
 
+  primaryButtonDown: () => invoke<boolean>("primary_button_down"),
   getTrayIcons: () => invoke<TrayIcon[]>("get_tray_icons"),
   trayIconAction: (id: string, action: TrayAction) => invoke<TrayOutcome>("tray_icon_action", { id, action }),
 
@@ -283,6 +284,12 @@ export interface AppEvents {
   "miniplayer:attach": null;
   /** The music tile was pulled out of the bar: detach it into the floating player. */
   "miniplayer:detach": null;
+  /** The floating player's page is up (the dock drops its own picture of it). */
+  "miniplayer:ready": null;
+  /** The pulled-out player was released: go to the stored spot. */
+  "miniplayer:place": null;
+  /** An app changed its tray icon (UniKey's V / E) or took it away; `exe` = lower-case path. */
+  "tray:icon": { exe: string; iconPng: string | null; gone: boolean };
   /** A lone Windows key press (backend `win_key`): the Lucent menu (`winKeyMenu`) toggles, or the Search widget opens. */
   "winkey:press": number;
   /** Alt+Space (`searchHotkey`): the dock with this label, on the cursor's screen, opens its search. */

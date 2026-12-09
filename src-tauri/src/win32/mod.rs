@@ -24,6 +24,7 @@ pub mod screen_time;
 pub mod sentinel;
 pub mod tasks;
 pub mod taskbar;
+pub mod tray_host;
 pub mod tray_icons;
 pub mod uninstall;
 pub mod usb;

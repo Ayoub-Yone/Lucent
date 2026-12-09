@@ -15,13 +15,13 @@
 //!    it exits, so an app seen for the very first time joins the list after the next sign-in.
 //!    Lucent never reads another process's memory: registry, process list and UIA only.
 //!
-//! Icons: the executable's (SHGetFileInfo, bounded LRU), else one of the app's window icons
+//! Icons: the one the app shows now (`tray_host`: UniKey's V / E), else the executable's (SHGetFileInfo, bounded LRU), else one of the app's window icons
 //! (WM_GETICON / GCLP_HICON), else the shell's `IconSnapshot`; with none the dock draws a fallback
 //! glyph; an item is never dropped for lack of an icon.
 //!
 //! **Actions** act on the application, never on the shell:
 //! * Open: restore + focus the app's main window; else a silent UIA Invoke when the item happens
-//!   to be exposed (no cursor, no reveal); else the shell's own left click posted to the app's tray
+//!   to be exposed (no cursor, no reveal); else a real click on its icon when `tray_host` knows it; else the shell's own left click posted to the app's tray
 //!   host window when its framework is known (WinForms, WPF, Qt, Electron: `tray_host`), counted only once
 //!   a window of the app shows; else relaunch the executable from its own folder (single-instance tray apps surface their window); else show its
 //!   hidden window.
@@ -63,6 +63,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR, w};
 
+use super::tray_host::{self, Click};
 use super::{apps_enum, from_wide, wide};
 
 const SETTINGS_KEY: &str = r"Control Panel\NotifyIconSettings";
@@ -90,6 +91,8 @@ pub struct TrayIcon {
     pub is_hidden_overflow: bool,
     /// lucent's own tray entry (the dock handles Open / Settings / Quit itself).
     pub is_self: bool,
+    /// The app's own clicks and right-click menu are reachable (`Action::Menu`).
+    pub has_menu: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +101,11 @@ pub enum Action {
     /// The app's main window to the front (lucent's own Settings are opened by the dock).
     Settings,
     Quit,
+    /// Left / double click on the icon itself, as on the taskbar (icons pinned to the dock).
+    Click,
+    DoubleClick,
+    /// The app's own right-click menu, at the cursor.
+    Menu,
 }
 
 impl Action {
@@ -106,6 +114,9 @@ impl Action {
             "open" => Some(Action::Open),
             "settings" => Some(Action::Settings),
             "quit" => Some(Action::Quit),
+            "click" => Some(Action::Click),
+            "doubleClick" => Some(Action::DoubleClick),
+            "menu" => Some(Action::Menu),
             _ => None,
         }
     }
@@ -490,10 +501,11 @@ pub fn list() -> Vec<TrayIcon> {
             .find(|(exe, _)| *exe == lower)
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| candidates_for(&e.exe, &e.tooltip).into_iter().next().unwrap_or_default());
-        let icon_png = apps_enum::icon_data_url(&e.exe)
+        let icon_png = tray_host::icon_of(&lower)
+            .or_else(|| apps_enum::icon_data_url(&e.exe))
             .or_else(|| window_icon_of(&pids(&lower)))
             .or_else(|| e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))));
-        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, exe: e.exe, icon_png, is_hidden_overflow: !e.promoted });
+        out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, exe: e.exe, icon_png, is_hidden_overflow: !e.promoted, has_menu: tray_host::clickable(&lower) });
     }
     // Taskbar-promoted icons first, then alphabetical (stable while apps come and go).
     out.sort_by(|a, b| a.is_hidden_overflow.cmp(&b.is_hidden_overflow).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -560,7 +572,7 @@ fn overflow_window() -> Option<HWND> {
 
 /// Tray items Windows currently exposes, plus whether the overflow was among them.
 fn exposed_items(uia: &IUIAutomation) -> Option<(Vec<Item>, bool)> {
-    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()?;
+    let tray = super::taskbar::primary()?;
     let mut items: Vec<Item> = if unsafe { IsWindowVisible(tray) }.as_bool() { tray_items(uia, tray) } else { Vec::new() };
     let overflow = overflow_window();
     if let Some(o) = overflow {
@@ -747,8 +759,7 @@ fn host_rank(host: TrayHost) -> u8 {
 /// raise its window, `PostMessageW` only (a hung app never blocks Lucent). False when no known host exists or Windows
 /// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
 /// guessed, or an app that opens on double-click only): the caller then tries its next way.
-fn post_tray_click(pids: &HashSet<u32>) -> bool {
-    const CLICK_ANSWER: Duration = Duration::from_millis(900);
+fn post_tray_click(pids: &HashSet<u32>, exe_lower: &str) -> bool {
     struct Ctx<'a> {
         pids: &'a HashSet<u32>,
         found: Option<(HWND, u32, TrayHost)>,
@@ -772,24 +783,35 @@ fn post_tray_click(pids: &HashSet<u32>) -> bool {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
     let Some((hwnd, pid, host)) = ctx.found else { return false };
+    answered(pids, exe_lower, || {
+        let mut cursor = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        tray_click_messages(host, cursor.x, cursor.y)
+            .into_iter()
+            .all(|(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok())
+    })
+}
+
+/// Run `post` (a posted click) and wait for the app to react: a window (panel, menu) of it appears, or its tray icon
+/// changes (UniKey switches V / E and shows nothing). PostMessage succeeds whether or not the app does anything.
+fn answered(pids: &HashSet<u32>, exe_lower: &str, post: impl FnOnce() -> bool) -> bool {
+    const CLICK_ANSWER: Duration = Duration::from_millis(900);
     let shown_before: HashSet<isize> = windows_of(pids).iter().filter(|w| w.visible).map(|w| w.hwnd.0 as isize).collect();
     let fg_before = unsafe { GetForegroundWindow() };
-    let mut cursor = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut cursor);
-        let _ = AllowSetForegroundWindow(pid);
-    }
-    let posted = tray_click_messages(host, cursor.x, cursor.y)
-        .into_iter()
-        .all(|(msg, w, l)| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.is_ok());
-    if !posted {
+    let icon_before = tray_host::changed_at(exe_lower);
+    if !post() {
         return false;
     }
-    // PostMessage succeeds whether or not the app reacts: wait for a window (panel, menu) of the app to appear.
     let start = Instant::now();
     while start.elapsed() < CLICK_ANSWER {
         std::thread::sleep(Duration::from_millis(50));
         let fg = unsafe { GetForegroundWindow() };
+        if tray_host::changed_at(exe_lower) != icon_before {
+            return true;
+        }
         if (fg != fg_before && pids.contains(&apps_enum::window_pid(fg))) || windows_of(pids).iter().any(|w| w.visible && !shown_before.contains(&(w.hwnd.0 as isize))) {
             return true;
         }
@@ -818,11 +840,18 @@ fn open_target(t: &Target) -> Result<Outcome, String> {
         return Ok(Outcome::Invoked);
     }
     // The click the user meant: the app's own tray handler opens whatever it opens (G-Helper's panel).
-    if post_tray_click(&t.pids) {
+    // Never both ways: two clicks would switch UniKey there and back.
+    let lower = t.exe.to_ascii_lowercase();
+    let clicked = if tray_host::clickable(&lower) {
+        answered(&t.pids, &lower, || tray_host::click(&lower, Click::Left))
+    } else {
+        post_tray_click(&t.pids, &lower)
+    };
+    if clicked {
         return Ok(Outcome::Invoked);
     }
     // Packaged apps (WindowsApps) cannot be started from their image path.
-    let packaged = t.exe.to_ascii_lowercase().contains("\\windowsapps\\");
+    let packaged = lower.contains("\\windowsapps\\");
     if !packaged && Path::new(&t.exe).is_file() && apps_enum::shell_open(&t.exe, None).is_ok() {
         return Ok(Outcome::Launched);
     }
@@ -907,8 +936,18 @@ pub fn act(id: &str, action: Action) -> Result<Outcome, String> {
     if target.exe.to_ascii_lowercase() == own_exe() || target.pids.contains(&std::process::id()) {
         return Err("lucent's own entry is handled by the dock".into());
     }
+    let exe = target.exe.to_ascii_lowercase();
     match action {
         Action::Open | Action::Settings => open_target(&target),
+        Action::Click if !tray_host::clickable(&exe) => open_target(&target),
+        Action::Click | Action::DoubleClick | Action::Menu => {
+            let click = match action {
+                Action::Click => Click::Left,
+                Action::DoubleClick => Click::Double,
+                _ => Click::Right,
+            };
+            if tray_host::click(&exe, click) { Ok(Outcome::Invoked) } else { Err("this app does not answer clicks on its icon".into()) }
+        }
         Action::Quit => {
             let out = quit_target(&target);
             *RUNNING.lock() = None;
@@ -1034,7 +1073,7 @@ mod tests {
     /// (Shell_TrayWnd visible, overflow flyout open, Win10 overflow visible, cursor).
     fn shell_state() -> (bool, bool, bool, (i32, i32)) {
         unsafe {
-            let tray = FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|h| IsWindowVisible(h).as_bool());
+            let tray = crate::win32::taskbar::primary().is_some_and(|h| IsWindowVisible(h).as_bool());
             let legacy = FindWindowW(w!("NotifyIconOverflowWindow"), None).is_ok_and(|h| IsWindowVisible(h).as_bool());
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);

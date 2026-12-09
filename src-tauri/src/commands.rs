@@ -180,6 +180,12 @@ pub async fn open_window(app: AppHandle, label: String, tab: Option<String>) -> 
     window_manager::open_modal(&app, &label, tab.as_deref())
 }
 
+/// The main mouse button is held: a window that rests is still being dragged.
+#[tauri::command]
+pub fn primary_button_down() -> bool {
+    window_manager::primary_button_down()
+}
+
 /// Destroy the picker / settings window so its WebView2 renderer does not linger in memory.
 #[tauri::command]
 pub async fn close_window(app: AppHandle, label: String) -> Result<(), String> {
@@ -304,7 +310,7 @@ pub async fn pin_app(state: State<'_, AppState>, target: String, name: String, i
     let mut pins = apps_enum::pins();
     let same = |p: &apps_enum::Pin| {
         p.target.eq_ignore_ascii_case(&target)
-            || matches!((&p.exe, &exe), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+            || matches!((&p.exe, &exe), (Some(a), Some(b)) if apps_enum::same_app(a, b))
     };
     if !pins.iter().any(same) {
         pins.push(apps_enum::Pin { target, name, icon_key, exe });
@@ -349,7 +355,9 @@ pub fn shelf_drag(state: State<'_, AppState>, path: String) -> Result<(), String
 #[tauri::command]
 pub fn unpin_app(state: State<'_, AppState>, target: String) -> Result<(), String> {
     let mut pins = apps_enum::pins();
-    pins.retain(|p| p.target != target);
+    // With its older versions, hidden behind it in the list: another icon of the app must not take its place.
+    let exe = pins.iter().find(|p| p.target == target).and_then(|p| p.exe.clone());
+    pins.retain(|p| p.target != target && !matches!((&p.exe, &exe), (Some(a), Some(b)) if apps_enum::same_install(a, b)));
     save_pins(&state, pins)
 }
 
@@ -573,7 +581,7 @@ pub async fn get_tray_icons() -> Result<Vec<TrayIcon>, String> {
     blocking(|| Ok(tray_icons::list())).await
 }
 
-/// `action`: "open" | "settings" | "quit": acts on the app itself; the Windows tray and its
+/// `action`: "open" | "settings" | "quit" | "click" | "doubleClick" | "menu": acts on the app itself; the Windows tray and its
 /// overflow are never shown or clicked.
 #[tauri::command]
 pub async fn tray_icon_action(id: String, action: String) -> Result<tray_icons::Outcome, String> {

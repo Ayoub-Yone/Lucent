@@ -226,6 +226,7 @@ pub fn run() {
             commands::get_audio_sessions,
             commands::set_app_volume,
             commands::set_app_mute,
+            commands::primary_button_down,
             commands::get_tray_icons,
             commands::tray_icon_action,
             commands::complete_path,
@@ -435,6 +436,7 @@ pub fn run() {
             win32::telemetry::start(handle.clone());
             providers::api_poller::start(handle.clone());
             build_tray(&handle, Lang::parse(&settings.language))?;
+            win32::tray_host::start(handle.clone());
             app_icon::apply(&handle);
             Ok(())
         })

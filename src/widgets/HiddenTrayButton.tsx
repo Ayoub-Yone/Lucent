@@ -1,43 +1,47 @@
 // « Afficher les icônes cachées »: one rounded glass tile with a chevron (^ docked at the bottom, v at
-// the top), directly left of the clock tile. No tray icon lives in the bar itself; the chevron opens
-// a dark frosted card floating 10px above it with every notification-area app, lucent included,
-// in a 5-column grid of crisp icons (name tooltip on hover).
+// the top), directly left of the clock tile. The chevron opens a dark frosted card floating 10px above it
+// with every notification-area app, lucent included, in a 5-column grid of crisp icons (name tooltip on
+// hover). Icons the user keeps on the bar (right click, `trayPinned`) sit next to the chevron instead, live:
+// UniKey's V / E, a mute state.
 //
-// Left click opens / restores the app. Right click opens lucent's own glass menu (app icon + name,
-// Ouvrir · Paramètres · Quitter). Everything acts on the application itself (win32/tray_icons.rs):
+// Left click opens / restores the app; on the bar it is the icon's own click, as on the Windows taskbar.
+// Right click opens lucent's own glass menu (app icon + name, Ouvrir · Menu de l'application · Garder sur la
+// barre · Paramètres · Quitter). Everything acts on the application itself (win32/tray_icons.rs):
 // the Windows taskbar, its tray and its overflow flyout are never shown or clicked. lucent's own
 // entry opens lucent's Settings modal or runs the restore-taskbar-and-quit path.
 
-import { AppWindow, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Power, Settings, type LucideIcon } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Menu, Pin, PinOff, Power, Settings, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { Popover, placeBeside } from "../components/ui";
 import { UsbDriveRows, useUsbDrives } from "./UsbEjectWidget";
 import { getHub, useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { useCapture } from "../lib/hitRegions";
-import { errorMessage, ipc } from "../lib/ipc";
-import { usePreview } from "../lib/hooks";
+import { exeKey } from "../lib/dockApps";
+import { errorMessage, ipc, subscribe } from "../lib/ipc";
+import { patchSettings, usePreview, useSettings } from "../lib/hooks";
 import type { TrayAction, TrayIcon, WidgetProps } from "../types/lucent";
 
 const SAMPLE: TrayIcon[] = [
-  { id: "s0", name: "Lucent", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: true },
-  { id: "s1", name: "Riot Client", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false },
-  { id: "s2", name: "Discord", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false },
-  { id: "s3", name: "AMD Software", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false },
+  { id: "s0", name: "Lucent", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: true, hasMenu: false },
+  { id: "s1", name: "Riot Client", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false, hasMenu: false },
+  { id: "s2", name: "Discord", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false, hasMenu: false },
+  { id: "s3", name: "AMD Software", exe: "", iconPng: null, isHiddenOverflow: true, isSelf: false, hasMenu: false },
 ];
 
-/** Card geometry: 5 columns of 24px icons, 8px gaps, 10px padding (about half the first 30 / 22 / 22 card). */
+/** Card geometry: 5 columns of 16px icons (the size of a Windows tray icon) in 24px cells, 2px gaps, 6px padding. */
 const COLUMNS = 5;
-const ICON = 24;
-const GAP = 8;
-const PAD = 10;
-const CARD_WIDTH = COLUMNS * ICON + (COLUMNS - 1) * GAP + 2 * PAD + 2;
+const ICON = 16;
+const CELL = 24;
+const GAP = 2;
+const PAD = 6;
+const CARD_WIDTH = COLUMNS * CELL + (COLUMNS - 1) * GAP + 2 * PAD + 2;
 /** While the card is open the list is refreshed this often. */
 const REFRESH_MS = 3000;
 
 const CARD_SURFACE: CSSProperties = {
-  borderRadius: 16,
+  borderRadius: 12,
   // The theme's popover finish (clear glossy sheen on the liquid-glass themes).
   background: "var(--lb-menu)",
   backdropFilter: "blur(30px) saturate(160%)",
@@ -64,8 +68,14 @@ interface MenuState {
   rect: DOMRect;
 }
 
-function TrayMenu(props: { menu: MenuState; onAction: (icon: TrayIcon, action: TrayAction) => void; onClose: () => void }) {
-  const { menu, onAction, onClose } = props;
+function TrayMenu(props: {
+  menu: MenuState;
+  pinned: boolean;
+  onAction: (icon: TrayIcon, action: TrayAction) => void;
+  onPin: (icon: TrayIcon) => void;
+  onClose: () => void;
+}) {
+  const { menu, pinned, onAction, onPin, onClose } = props;
   const { t } = useI18n();
   const position = useHub((s) => s.position);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -108,8 +118,10 @@ function TrayMenu(props: { menu: MenuState; onAction: (icon: TrayIcon, action: T
     };
   }, [onClose]);
 
-  const items: { action: TrayAction; label: string; icon: LucideIcon; danger?: boolean }[] = [
+  const items: { action: TrayAction | "pin"; label: string; icon: LucideIcon; danger?: boolean }[] = [
     { action: "open", label: t("tray.open"), icon: ExternalLink },
+    ...(menu.icon.hasMenu && !menu.icon.isSelf ? [{ action: "menu" as const, label: t("tray.appMenu"), icon: Menu }] : []),
+    { action: "pin", label: t(pinned ? "tray.unpin" : "tray.pin"), icon: pinned ? PinOff : Pin },
     { action: "settings", label: t("tray.settings"), icon: Settings },
     { action: "quit", label: t("tray.quit"), icon: Power, danger: true },
   ];
@@ -142,7 +154,8 @@ function TrayMenu(props: { menu: MenuState; onAction: (icon: TrayIcon, action: T
           style={{ color: item.danger ? "var(--lb-red)" : "inherit" }}
           onClick={() => {
             onClose();
-            onAction(menu.icon, item.action);
+            if (item.action === "pin") onPin(menu.icon);
+            else onAction(menu.icon, item.action);
           }}
         >
           <item.icon size={14} className="shrink-0 opacity-80" />
@@ -175,6 +188,8 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     el.style.left = `${Math.min(max, Math.max(8, tip.x - el.offsetWidth / 2))}px`;
   }, [tip]);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const pinnedKeys = useSettings()?.trayPinned ?? [];
+  const isPinned = (icon: TrayIcon) => pinnedKeys.includes(exeKey(icon.exe));
 
   const load = useCallback(() => {
     if (getHub().fullscreen) return Promise.resolve();
@@ -199,6 +214,30 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     const timer = window.setInterval(() => void load(), REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [preview, open, load]);
+
+  // Live icons (UniKey's V / E): the new picture is drawn at once. An app that came or went re-lists.
+  const iconsRef = useRef(icons);
+  iconsRef.current = icons;
+  useEffect(() => {
+    if (preview) return;
+    let timer = 0;
+    const off = subscribe("tray:icon", ({ exe, iconPng, gone }) => {
+      const known = iconsRef.current.some((i) => i.exe.toLowerCase() === exe);
+      if (known && !gone) {
+        lastIcons = iconsRef.current.map((i) => (i.exe.toLowerCase() === exe ? { ...i, iconPng: iconPng ?? i.iconPng, hasMenu: true } : i));
+        iconsRef.current = lastIcons;
+        setIcons(lastIcons);
+      } else {
+        // Grouped: every app answers at once when Lucent starts. The delay also lets a quitting app end.
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => void load(), 2500);
+      }
+    });
+    return () => {
+      window.clearTimeout(timer);
+      off();
+    };
+  }, [preview, load]);
 
   const closeCard = useCallback(() => {
     setOpen(false);
@@ -236,18 +275,57 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
       });
   };
 
-  const list = preview ? SAMPLE : icons;
+  const togglePin = (icon: TrayIcon) => {
+    const key = exeKey(icon.exe);
+    closeCard();
+    void patchSettings((s) => ({
+      ...s,
+      trayPinned: s.trayPinned.includes(key) ? s.trayPinned.filter((k) => k !== key) : [...s.trayPinned, key],
+    })).catch((e) => setError(errorMessage(e)));
+  };
+  const openMenu = (e: ReactMouseEvent<HTMLButtonElement>, icon: TrayIcon) => {
+    // lucent's own menu for the app, never the Windows tray.
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTip(null);
+    setMenu({ icon, rect });
+  };
+
+  const list = preview ? SAMPLE : icons.filter((i) => !isPinned(i));
+  const onBar = preview ? [] : pinnedKeys.flatMap((key) => icons.find((i) => exeKey(i.exe) === key) ?? []);
+  // A side dock stacks them in fixed-height rows (a share of the square tile would leave the chevron no height).
+  const stacked = position === "left" || position === "right";
+  const row = stacked ? CELL : undefined;
   // Points where the hidden icons open: toward the screen centre.
   const Chevron = { bottom: ChevronUp, top: ChevronDown, left: ChevronRight, right: ChevronLeft }[position];
   const label = t("tray.showHidden");
 
   return (
-    <div className="flex h-full shrink-0 items-center">
+    <div className={`flex shrink-0 items-center ${stacked ? "w-full flex-col" : "h-full"}`} style={{ gap: 4 }}>
+      {onBar.map((icon) => (
+        <button
+          key={icon.id}
+          data-testid="tray-pinned"
+          className="lb-card lb-focus flex h-full shrink-0 items-center justify-center border-none p-0"
+          style={{ width: "calc(var(--lb-icon) + 2px)", height: row }}
+          title={icon.name}
+          aria-label={icon.name}
+          onClick={(e) => {
+            e.stopPropagation();
+            // The icon's own clicks: the second press of a double click is sent as such.
+            run(icon, e.detail % 2 === 0 && e.detail > 0 ? "doubleClick" : "click");
+          }}
+          onContextMenu={(e) => openMenu(e, icon)}
+        >
+          <TrayGlyph icon={icon} size={ICON} />
+        </button>
+      ))}
       <button
         ref={anchor}
         data-testid="tray-chevron"
         className="lb-card lb-tray-chevron lb-focus relative flex h-full shrink-0 items-center justify-center border-none"
-        style={{ width: "calc(var(--lb-icon) + 10px)", ["--lb-chevron-nudge" as string]: position === "bottom" ? "-1px" : "1px" }}
+        style={{ width: "calc(var(--lb-icon) + 10px)", height: row, ["--lb-chevron-nudge" as string]: position === "bottom" ? "-1px" : "1px" }}
         title={error ?? label}
         aria-label={label}
         aria-expanded={open}
@@ -276,7 +354,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
                   data-testid="tray-icon"
                   data-self={icon.isSelf ? "" : undefined}
                   className="lb-tray-cell lb-focus flex items-center justify-center border-none bg-transparent p-0"
-                  style={{ width: ICON, height: ICON }}
+                  style={{ width: CELL, height: CELL }}
                   aria-label={icon.name}
                   onPointerEnter={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
@@ -290,15 +368,8 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
                     closeCard();
                     run(icon, "open");
                   }}
-                  onContextMenu={(e) => {
-                    // lucent's own menu for the app, never the Windows tray.
-                    e.preventDefault();
-                    e.stopPropagation();
-                    // The card stays open under the menu: quitting several apps in a row.
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setTip(null);
-                    setMenu({ icon, rect });
-                  }}
+                  // The card stays open under the menu: quitting several apps in a row.
+                  onContextMenu={(e) => openMenu(e, icon)}
                 >
                   <TrayGlyph icon={icon} size={ICON} />
                 </button>
@@ -325,7 +396,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
           </div>
         )}
       </Popover>
-      {menu && <TrayMenu menu={menu} onAction={run} onClose={closeMenu} />}
+      {menu && <TrayMenu menu={menu} pinned={isPinned(menu.icon)} onAction={run} onPin={togglePin} onClose={closeMenu} />}
     </div>
   );
 }

@@ -33,7 +33,7 @@ import { pushDragCapture, useHitRegion } from "../lib/hitRegions";
 import { GLASS_BULGE, MAG_HEADROOM, attachMagnifier } from "../lib/magnify";
 import { patchSettings, useSettings } from "../lib/hooks";
 import { broadcast, ipc, isExtraDock, subscribe, type HitRect } from "../lib/ipc";
-import { setMiniPlayerSpot } from "../widgets/MediaController";
+import { forgetMiniPlayerSpot, setMiniPlayerSpot } from "../widgets/MediaController";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { clamp } from "../lib/format";
 import { useAmbientColors } from "../lib/useAmbient";
@@ -67,7 +67,7 @@ const FIRST_FRAME_WAIT = 2500;
 /** The pill's side that faces the screen centre, per docked edge. */
 const INNER_SIDE = { bottom: "top", top: "bottom", left: "right", right: "left" } as const;
 
-/** Preview of the floating player under the cursor while the music tile is pulled out (fixed: never clipped). */
+/** The floating player's picture under the cursor until its own window is up (this one cannot leave the dock window). */
 function TearGhost(props: { x: number; y: number; out: boolean }) {
   const media = useHub((s) => s.media);
   return createPortal(
@@ -113,6 +113,8 @@ interface Pending {
   pointerId: number;
   itemId: string | null;
   started: boolean;
+  /** The music tile went far enough: the floating player is open and follows the cursor. */
+  torn: boolean;
   release: (() => void) | null;
 }
 
@@ -193,8 +195,19 @@ export function DockContainer() {
   const magLabelRef = useRef<HTMLDivElement | null>(null);
   const headroomRef = useRef<HTMLDivElement | null>(null);
   const [magnifying, setMagnifying] = useState(false);
+  const [playerUp, setPlayerUp] = useState(false);
+  useEffect(() => subscribe("miniplayer:ready", () => setPlayerUp(true)), []);
   const itemRefs = useRef(new Map<string, HTMLDivElement>());
   const pending = useRef<Pending | null>(null);
+  const moveRef = useRef<(e: PointerEvent) => void>(() => undefined);
+  // A quick pull is out of the bar by its first move, before the bar holds the pointer: the drag starts from here.
+  useEffect(() => {
+    const early = (e: PointerEvent) => {
+      if (pending.current && !pending.current.started && !pillRef.current?.contains(e.target as Node)) moveRef.current(e);
+    };
+    window.addEventListener("pointermove", early);
+    return () => window.removeEventListener("pointermove", early);
+  }, []);
   const finishRef = useRef<(e?: { pointerId: number; screenX: number; screenY: number }) => void>(() => undefined);
   const scrollTarget = useRef<number | null>(null);
   const scrollAnim = useRef(0);
@@ -377,10 +390,10 @@ export function DockContainer() {
     if (target.closest("input, textarea, [data-no-drag]")) return;
     // An app icon moves on its own (PinnedRunningApps); a vertical pull on it still snaps the dock.
     const itemEl = target.closest("[data-app-id]") ? null : target.closest<HTMLElement>("[data-instance]");
-    pending.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, itemId: itemEl?.dataset.instance ?? null, started: false, release: null };
+    pending.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, itemId: itemEl?.dataset.instance ?? null, started: false, torn: false, release: null };
   };
 
-  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement> | PointerEvent) => {
     const p = pending.current;
     // A side dock is placed from Settings / the menu: no reorder or edge-snap drags there.
     if (!p || !layout || vertical) return;
@@ -403,6 +416,7 @@ export function DockContainer() {
       pillRef.current?.setPointerCapture(e.pointerId);
       const tearable = vertical && p.itemId && layout.find((it) => it.instanceId === p.itemId)?.widgetId === "media";
       if (tearable && p.itemId) {
+        setPlayerUp(false);
         setDrag({ kind: "tear", id: p.itemId, dx, dy, x: e.clientX, y: e.clientY });
       } else if (horizontal && p.itemId) {
         const rects = layout.map((it) => itemRefs.current.get(it.instanceId)?.getBoundingClientRect() ?? new DOMRect());
@@ -416,6 +430,12 @@ export function DockContainer() {
         pending.current = null;
       }
       return;
+    }
+
+    if (drag?.kind === "tear" && !p.torn && Math.abs(dy) > TEAR_DISTANCE) {
+      p.torn = true;
+      forgetMiniPlayerSpot();
+      void broadcast("miniplayer:detach", null);
     }
 
     setDrag((d) => {
@@ -436,6 +456,8 @@ export function DockContainer() {
     });
   };
 
+  moveRef.current = onPointerMove;
+
   // No event: the drag was cut short (window blur, watchdog); it is cancelled rather than dropped somewhere.
   const finishPointer = (e?: { pointerId: number; screenX: number; screenY: number }) => {
     const p = pending.current;
@@ -451,12 +473,23 @@ export function DockContainer() {
     if (current?.kind === "tear") {
       setDrag(null);
       p.release?.();
-      if (e && Math.abs(current.dy) > TEAR_DISTANCE) {
-        // Open under the cursor, kept above the bottom drop zone so it does not dock straight back.
+      if (e && p.torn) {
+        if (Math.abs(current.dy) <= TEAR_DISTANCE) {
+          void broadcast("miniplayer:attach", null);
+          return;
+        }
+        // Stays under the cursor, kept above the bottom drop zone so it does not dock straight back. Measured from the
+        // dock window: `screenX` is off on a second screen with another scale.
+        const { x, y } = current;
         const dpr = window.devicePixelRatio || 1;
-        const y = Math.min(e.screenY - 30, window.screen.height - 320);
-        setMiniPlayerSpot((e.screenX - 165) * dpr, y * dpr);
-        void broadcast("miniplayer:detach", null);
+        const floor = positionRef.current === "bottom" && x >= 0 && x <= window.innerWidth ? window.innerHeight - 320 : Infinity;
+        void getCurrentWindow()
+          .innerPosition()
+          .then((o) => {
+            setMiniPlayerSpot(o.x + (x - 165) * dpr, o.y + Math.min(y - 30, floor) * dpr);
+            return broadcast("miniplayer:place", null);
+          })
+          .catch(() => undefined);
       }
       return;
     }
@@ -763,7 +796,7 @@ export function DockContainer() {
           aria-label={t("dock.showDesktop")}
           title={t("dock.showDesktop")}
         />
-        {drag?.kind === "tear" && <TearGhost x={drag.x} y={drag.y} out={Math.abs(drag.dy) > TEAR_DISTANCE} />}
+        {drag?.kind === "tear" && !playerUp && <TearGhost x={drag.x} y={drag.y} out={Math.abs(drag.dy) > TEAR_DISTANCE} />}
         {snapTarget && snapTarget !== position && (
           <div
             className="lb-menu pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap px-3 py-1.5"

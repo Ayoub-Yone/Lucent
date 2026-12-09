@@ -382,7 +382,49 @@ fn shared_browser_args(app: &AppHandle) -> Option<String> {
     app.config().app.windows.iter().find_map(|w| w.additional_browser_args.clone())
 }
 
-fn center_and_show(app: &AppHandle, window: &WebviewWindow) {
+/// The main mouse button is held (a drag is going on), left-handed setups included.
+pub fn primary_button_down() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    unsafe {
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(i32::from(key.0)) < 0
+    }
+}
+
+/// Show the floating player without taking the focus. While the music tile is being pulled out of the bar, the window
+/// itself follows the cursor: the dock's own picture of it cannot leave the dock window, and vanished half-way up the
+/// screen. The dock keeps the pointer (a focus change here would end its drag).
+fn show_player(window: &WebviewWindow) {
+    let Ok(raw) = window.hwnd() else { return };
+    let hwnd = raw.0 as isize;
+    let under_cursor = move || unsafe {
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        let (mut at, mut r) = (POINT::default(), RECT::default());
+        if GetCursorPos(&mut at).is_err() || GetWindowRect(hwnd, &mut r).is_err() {
+            return false;
+        }
+        let (x, y) = (at.x - (r.right - r.left) / 2, at.y - (r.bottom - r.top) / 2);
+        SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).is_ok()
+    };
+    let dragging = primary_button_down();
+    if dragging {
+        under_cursor();
+    }
+    unsafe {
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if dragging {
+        let _ = std::thread::Builder::new().name("lucent-player-drag".into()).spawn(move || {
+            while primary_button_down() && under_cursor() {
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        });
+    }
+}
+
+fn place_centered(app: &AppHandle, window: &WebviewWindow) {
     let preferred = app.state::<AppState>().settings.read().monitor.clone();
     if let Some(monitor) = pick_monitor(app, preferred.as_deref()) {
         if let Ok(size) = window.outer_size() {
@@ -392,6 +434,10 @@ fn center_and_show(app: &AppHandle, window: &WebviewWindow) {
             let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
         }
     }
+}
+
+fn center_and_show(app: &AppHandle, window: &WebviewWindow) {
+    place_centered(app, window);
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
@@ -409,6 +455,10 @@ pub fn open_modal(app: &AppHandle, label: &str, tab: Option<&str>) -> Result<(),
     if let Some(window) = app.get_webview_window(label) {
         if let Some(tab) = tab {
             let _ = app.emit_to(label, "settings:navigate", tab);
+        }
+        // Every dock asks for the player when the tile is pulled out: the first one built it, it stays where it is.
+        if label == "mini-player" {
+            return Ok(());
         }
         center_and_show(app, &window);
         return Ok(());
@@ -439,6 +489,7 @@ fn build_modal(app: &AppHandle, label: &str, tab: Option<&str>, width: f64, heig
         .shadow(false)
         .resizable(false)
         .maximizable(false)
+        .focused(label != "mini-player")
         .visible(false);
     if let Some(args) = shared_browser_args(app) {
         builder = builder.additional_browser_args(&args);
@@ -448,7 +499,12 @@ fn build_modal(app: &AppHandle, label: &str, tab: Option<&str>, width: f64, heig
     if label == "settings" {
         track_panel(&window.as_ref().window());
     }
-    center_and_show(app, &window);
+    if label == "mini-player" {
+        place_centered(app, &window);
+        show_player(&window);
+    } else {
+        center_and_show(app, &window);
+    }
     Ok(())
 }
 
