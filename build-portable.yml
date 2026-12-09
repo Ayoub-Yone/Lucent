@@ -1,0 +1,73 @@
+name: build-portable
+
+on:
+  push:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Remove local .cargo override
+        shell: pwsh
+        run: |
+          if (Test-Path .cargo) { Remove-Item -Recurse -Force .cargo }
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Type-check and build frontend
+        run: npm run build
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Build Tauri app (portable exe + NSIS installer)
+        run: npx tauri build --ci -b nsis --config src-tauri/tauri.ci.json
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-portable/Lucent-Portable-x64 | Out-Null
+          Copy-Item src-tauri/target/release/lucent.exe dist-portable/Lucent-Portable-x64/lucent.exe
+          Copy-Item LICENSE dist-portable/Lucent-Portable-x64/LICENSE
+          Copy-Item CREDITS.md dist-portable/Lucent-Portable-x64/CREDITS.md
+          @"
+          Lucent (портативная версия для Windows x64)
+          =============================================
+          1. Распакуйте все файлы из архива в удобную папку.
+          2. Запустите lucent.exe.
+          3. Нажмите Ctrl + Alt + Shift + R в любой момент, чтобы вернуть стандартную панель задач Windows.
+          "@ | Set-Content -Encoding UTF8 dist-portable/Lucent-Portable-x64/README-RU.txt
+          Compress-Archive -Path dist-portable/Lucent-Portable-x64 -DestinationPath Lucent-Portable-x64.zip -Force
+
+      - name: Upload portable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lucent-Portable-x64
+          path: Lucent-Portable-x64.zip
+
+      - name: Upload NSIS installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lucent-Setup-x64
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
