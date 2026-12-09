@@ -280,6 +280,14 @@ pub(crate) fn sync() {
         if let Some(Some(icons)) = icons.into_inner() {
             let _ = std::thread::Builder::new().name("lucent-icons-settle".into()).spawn(move || icons.settle(&[250, 800, 2000]));
         }
+        // Maximized windows finish resizing out from behind (or into) the dock band asynchronously:
+        // refresh the dock glass once DWM settles so snapshot/live glass never stays stuck on old pixels.
+        let _ = std::thread::Builder::new().name("lucent-glass-settle".into()).spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            crate::graphics::refresh_dock();
+            std::thread::sleep(std::time::Duration::from_millis(320));
+            crate::graphics::refresh_dock();
+        });
     }
 }
 

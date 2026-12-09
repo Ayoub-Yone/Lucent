@@ -427,6 +427,17 @@ fn rearm_snapshot() {
     }
 }
 
+/// Force a fresh dock backdrop capture (e.g. after switching Auto-hide -> Always visible or appbar relayout).
+pub fn refresh_dock() {
+    if !ENABLED.load(Ordering::SeqCst) || PAUSED.load(Ordering::SeqCst) {
+        return;
+    }
+    SNAP_DONE.store(false, Ordering::SeqCst);
+    FORCE_FULL.store(true, Ordering::SeqCst);
+    apply_affinity();
+    wake();
+}
+
 /// « Visible dans les captures » on / off.
 pub fn set_snapshot(enabled: bool) {
     if SNAPSHOT.swap(enabled, Ordering::SeqCst) == enabled {
