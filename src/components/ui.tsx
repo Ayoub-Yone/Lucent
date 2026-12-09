@@ -281,9 +281,11 @@ export function Popover(props: {
   children: ReactNode;
   /** Custom surface: no default menu background / padding (the caller styles it). */
   surface?: CSSProperties;
+  /** Non-scrolling backdrop layer anchored to the outer card while children scroll inside. */
+  backdrop?: ReactNode;
   testId?: string;
 }) {
-  const { anchor, open, onClose, width, children, surface, testId } = props;
+  const { anchor, open, onClose, width, children, surface, backdrop, testId } = props;
   const position = useHub((s) => s.position);
   const ref = useRef<HTMLDivElement | null>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
@@ -318,12 +320,15 @@ export function Popover(props: {
       const r = el.getBoundingClientRect();
       const left = clamp(r.left + r.width / 2 - width / 2, 8, window.innerWidth - width - 8);
       const side = position === "left" || position === "right" ? position : null;
+      const scrollBox: CSSProperties = backdrop !== undefined
+        ? { display: "flex", flexDirection: "column", overflow: "hidden" }
+        : { overflowY: "auto", overflowX: "hidden" };
       const next: CSSProperties = side
         ? { ...placeBeside(r, width, ref.current?.offsetHeight ?? 0, side), width }
         : position === "bottom"
           // Cap to the room left on screen; the card scrolls instead of running off the top / bottom edge.
-          ? { left, bottom: window.innerHeight - r.top + 10, width, maxHeight: r.top - 18, overflowY: "auto", overflowX: "hidden" }
-          : { left, top: r.bottom + 10, width, maxHeight: window.innerHeight - r.bottom - 18, overflowY: "auto", overflowX: "hidden" };
+          ? { left, bottom: window.innerHeight - r.top + 10, width, maxHeight: r.top - 18, ...scrollBox }
+          : { left, top: r.bottom + 10, width, maxHeight: window.innerHeight - r.bottom - 18, ...scrollBox };
       // Scrolling inside the card lands here too: re-render only when the card really has to move.
       const key = JSON.stringify(next);
       if (key === placed) return;
@@ -391,6 +396,7 @@ export function Popover(props: {
         onWheel={(e) => e.stopPropagation()}
         onContextMenu={(e) => e.stopPropagation()}
       >
+        {backdrop}
         {children}
       </div>
       {positioned && flow && (

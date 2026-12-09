@@ -72,7 +72,6 @@ const PINNED_MAX = 12;
 
 const SURFACE: CSSProperties = {
   borderRadius: RADIUS,
-  padding: PAD,
   background: "var(--lb-menu)",
   border: "1px solid rgb(255 255 255 / 0.14)",
   boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.16), inset 0 0 0 1px rgb(255 255 255 / 0.03), var(--lb-shadow)",
@@ -935,9 +934,8 @@ export function WindowsButton() {
         }}
       />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} preferUp={position === "bottom"} onClose={() => setMenu(null)} />}
-      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={MENU_WIDTH} surface={SURFACE} testId="system-menu-popover">
-        {glass && <MenuGlass />}
-        <div className="relative">
+      <Popover anchor={ref} open={open} onClose={() => setOpen(false)} width={MENU_WIDTH} surface={SURFACE} backdrop={glass ? <MenuGlass /> : undefined} testId="system-menu-popover">
+        <div className="lb-noscroll relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden" style={{ padding: PAD }}>
           <SystemMenuBody onClose={() => setOpen(false)} />
         </div>
       </Popover>
