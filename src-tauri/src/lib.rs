@@ -50,7 +50,7 @@ pub fn restore_and_quit(app: &AppHandle, reason: &str) {
     app.exit(0);
 }
 
-/// Emergency hotkey: native taskbar back, persist "native" mode, dock re-centered on primary/bottom.
+/// Tray recovery: restore the native taskbar and return the dock to the primary display.
 fn emergency_restore(app: &AppHandle) {
     taskbar::restore();
     let state = app.state::<AppState>();
@@ -350,6 +350,9 @@ pub fn run() {
             win32::appbar::repair_from_persisted();
             win32::sentinel::set_search_hotkey(settings.search_hotkey);
 
+            sentinel::set_app_attention_flash(settings.app_attention_flash);
+            win32::desktop_icons::set_double_click_enabled(settings.desktop_double_click_icons);
+
             window_manager::layout_windows(&handle);
             // The toast window is created by the first toast (`window_manager::push_toast`).
             if let Some(window) = handle.get_webview_window("dock") {
@@ -369,9 +372,16 @@ pub fn run() {
 
             let sentinel_handle = handle.clone();
             sentinel::start(Box::new(move |event| match event {
-                SentinelEvent::EmergencyRestore => {
-                    diagnostics::action("hotkey", "Ctrl+Alt+Shift+R: taskbar restored");
-                    emergency_restore(&sentinel_handle)
+                SentinelEvent::TaskbarShortcut => {
+                    // Explorer calls during a mode change must leave the shell event thread free.
+                    let handle = sentinel_handle.clone();
+                    if sentinel_handle.run_on_main_thread(move || {
+                        taskbar::toggle_native_visibility();
+                        diagnostics::action("hotkey", "Ctrl+Alt+Shift+R: native taskbar display toggled");
+                        window_manager::relayout_and_broadcast(&handle);
+                    }).is_err() {
+                        taskbar::restore();
+                    }
                 }
                 SentinelEvent::SessionEnding => {
                     win32::exit_log("session ending (logoff / shutdown)");
@@ -397,6 +407,9 @@ pub fn run() {
                 }
                 SentinelEvent::BrightnessChanged(percent) => {
                     let _ = sentinel_handle.emit("brightness:changed", percent);
+                }
+                SentinelEvent::AppAttentionChanged => {
+                    window_manager::emit_to_docks(&sentinel_handle, "apps:attention-changed", ());
                 }
                 SentinelEvent::ForegroundChanged(hwnd) => {
                     // Alt+Tab / Win key out of a fullscreen game: re-evaluate the dock right now.
@@ -447,6 +460,7 @@ pub fn run() {
                 win32::exit_log("run loop exit");
                 // Global hooks go before the process: each is removed on the thread that set it.
                 win32::genie::set_title_bar_hook(false);
+                win32::desktop_icons::set_double_click_enabled(false);
                 win32::win_key::set_enabled(_app, None);
                 sentinel::stop();
             }

@@ -98,6 +98,10 @@ export interface Settings {
   theme: ThemeId;
   size: SizePreset;
   position: DockPosition;
+  dockSnap?: boolean;
+  floatingDockAnchor?: { x: number; y: number } | null;
+  appAttentionFlash?: boolean;
+  desktopDoubleClickIcons?: boolean;
   monitor: string | null;
   /** Picked in Settings › Dock: the dock stays on `monitor` instead of following the cursor to other screens. */
   monitorPinned: boolean;
@@ -448,6 +452,7 @@ export interface AppWindow {
   title: string;
   isMinimized: boolean;
   isActive: boolean;
+  needsAttention?: boolean;
 }
 
 export interface AppEntry {
@@ -460,6 +465,7 @@ export interface AppEntry {
   launchPath: string | null;
   windows: AppWindow[];
   isActive: boolean;
+  needsAttention?: boolean;
 }
 
 /** Taskbar-style hover preview of one app window. */

@@ -462,6 +462,11 @@ function GeneralTab({ s }: { s: Settings }) {
           />
         </Row>
         {(s.position === "bottom" || s.position === "top") && (
+          <Row label={t("settings.dockSnap")} hint={t("settings.dockSnapHint")}>
+            <Toggle label={t("settings.dockSnap")} checked={s.dockSnap !== false} onChange={(v) => update((x) => ({ ...x, dockSnap: v }))} />
+          </Row>
+        )}
+        {(s.position === "bottom" || s.position === "top") && (
           <Row label={t("settings.barStyle")} hint={t("settings.barStyleHint")}>
             <Segmented
               value={s.fullWidth ? "full" : "floating"}
@@ -506,6 +511,12 @@ function GeneralTab({ s }: { s: Settings }) {
         )}
         <Row label={t("settings.desktopOnly")} hint={t("settings.desktopOnlyHint")}>
           <Toggle label={t("settings.desktopOnly")} checked={s.desktopOnly ?? false} onChange={(v) => update((x) => ({ ...x, desktopOnly: v }))} />
+        </Row>
+        <Row label={t("settings.appAttentionFlash")} hint={t("settings.appAttentionFlashHint")}>
+          <Toggle label={t("settings.appAttentionFlash")} checked={s.appAttentionFlash ?? false} onChange={(v) => update((x) => ({ ...x, appAttentionFlash: v }))} />
+        </Row>
+        <Row label={t("settings.desktopDoubleClickIcons")} hint={t("settings.desktopDoubleClickIconsHint")}>
+          <Toggle label={t("settings.desktopDoubleClickIcons")} checked={s.desktopDoubleClickIcons ?? false} onChange={(v) => update((x) => ({ ...x, desktopDoubleClickIcons: v }))} />
         </Row>
         <Row label={t("settings.hideFullscreen")} hint={t("settings.hideFullscreenHint")}>
           <Toggle label={t("settings.hideFullscreen")} checked={s.hideOnFullscreen} onChange={(v) => update((x) => ({ ...x, hideOnFullscreen: v }))} />
