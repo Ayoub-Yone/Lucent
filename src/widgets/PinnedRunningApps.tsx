@@ -695,7 +695,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           <AppButton
             key={app.id}
             app={app}
-            needsAttention={attentionEnabled && app.windows.some((w) => w.needsAttention)}
+            needsAttention={attentionEnabled && (app.needsAttention ?? app.windows.some((w) => w.needsAttention))}
             onError={setError}
             onHoverStart={hoverStart}
             onHoverEnd={scheduleClose}

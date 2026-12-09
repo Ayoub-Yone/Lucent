@@ -465,6 +465,7 @@ export interface AppEntry {
   launchPath: string | null;
   windows: AppWindow[];
   isActive: boolean;
+  needsAttention?: boolean;
 }
 
 /** Taskbar-style hover preview of one app window. */

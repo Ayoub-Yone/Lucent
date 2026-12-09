@@ -1,5 +1,6 @@
 //! Live top-level windows (EnumWindows) + taskbar pinned shortcuts + HICON -> PNG icons.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,7 @@ pub struct AppEntry {
     pub launch_path: Option<String>,
     pub windows: Vec<AppWindow>,
     pub is_active: bool,
+    pub needs_attention: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,10 +214,15 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 /// Taskbar-eligible: visible, unowned (or WS_EX_APPWINDOW), not a tool window, not cloaked, titled.
 pub(super) fn is_taskbar_window(hwnd: HWND) -> bool {
+    (unsafe { IsWindowVisible(hwnd).as_bool() }) && is_attention_window(hwnd)
+}
+
+/// A tray-hidden main window may still request a taskbar flash.
+pub(super) fn is_attention_window(hwnd: HWND) -> bool {
+    if is_cloaked(hwnd) {
+        return false;
+    }
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool() || is_cloaked(hwnd) {
-            return false;
-        }
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if ex_style & WS_EX_TOOLWINDOW.0 != 0 {
             return false;
@@ -310,7 +317,11 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     if pid == unsafe { GetCurrentProcessId() } {
         return BOOL(1);
     }
-    let mut pid = pid;
+    out.push(describe_window(hwnd, pid));
+    BOOL(1)
+}
+
+fn describe_window(hwnd: HWND, mut pid: u32) -> RawWindow {
     let mut exe = process_image_path(pid).unwrap_or_default();
     if exe.to_ascii_lowercase().ends_with("applicationframehost.exe") {
         if let Some(real_pid) = resolve_uwp_pid(hwnd, pid) {
@@ -322,22 +333,30 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
     let aumid = process_aumid(pid);
     let app_id = own_app_id(window_aumid(hwnd), aumid.as_deref());
-    out.push(RawWindow { hwnd, title: window_title(hwnd), exe, aumid, app_id });
-    BOOL(1)
+    RawWindow { hwnd, title: window_title(hwnd), exe, aumid, app_id }
 }
 
 pub(crate) fn enumerate_windows() -> Vec<RawWindow> {
+    enumerate_dock_windows(None).0
+}
+
+fn enumerate_dock_windows(attention: Option<&HashSet<isize>>) -> (Vec<RawWindow>, Vec<RawWindow>) {
     use windows::Win32::System::Com::COINIT_MULTITHREADED;
     let mut out: Vec<RawWindow> = Vec::new();
     unsafe {
         // `window_aumid` needs COM; a thread that already has an apartment keeps it (RPC_E_CHANGED_MODE).
         let com = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = EnumWindows(Some(enum_windows_proc), LPARAM(&mut out as *mut _ as isize));
+        let hidden = attention.into_iter().flatten().filter_map(|&handle| {
+            let hwnd = HWND(handle as *mut _);
+            (!IsWindowVisible(hwnd).as_bool() && is_attention_window(hwnd))
+                .then(|| describe_window(hwnd, window_pid(hwnd)))
+        }).collect();
         if com.is_ok() {
             CoUninitialize();
         }
+        (out, hidden)
     }
-    out
 }
 
 static START_NAMES: Lazy<Mutex<LruCache<String>>> = Lazy::new(|| Mutex::new(LruCache::new(32)));
@@ -531,12 +550,12 @@ mod order_tests {
 }
 
 pub fn list_apps() -> Vec<AppEntry> {
-    let raw = enumerate_windows();
+    let attention = sentinel::attention_windows();
+    let (raw, hidden_attention) = enumerate_dock_windows(Some(&attention));
     let tracked = sentinel::last_external_foreground();
     let foreground = unsafe { GetForegroundWindow() };
     let fg_raw = if window_pid(foreground) == unsafe { GetCurrentProcessId() } { tracked } else { foreground.0 as isize };
 
-    let attention = sentinel::attention_windows();
     let to_window = |w: &RawWindow| AppWindow {
         hwnd: w.hwnd.0 as i64,
         title: w.title.clone(),
@@ -558,6 +577,8 @@ pub fn list_apps() -> Vec<AppEntry> {
             }
         }
         let is_active = windows.iter().any(|w| w.is_active);
+        let needs_attention = windows.iter().any(|window| window.needs_attention)
+            || hidden_attention.iter().any(|w| pin_claims(pin.exe.as_deref(), pin_aumid, w));
         out.push(AppEntry {
             id: pin.target.clone(),
             name: pin.name,
@@ -567,6 +588,7 @@ pub fn list_apps() -> Vec<AppEntry> {
             pinned_path: Some(pin.target),
             windows,
             is_active,
+            needs_attention,
         });
     }
 
@@ -610,7 +632,8 @@ pub fn list_apps() -> Vec<AppEntry> {
                 exe_path.clone(),
             ),
         };
-        out.push(AppEntry { id: key, name, exe_path, icon_key, pinned_path: None, launch_path, windows, is_active });
+        let needs_attention = windows.iter().any(|window| window.needs_attention);
+        out.push(AppEntry { id: key, name, exe_path, icon_key, pinned_path: None, launch_path, windows, is_active, needs_attention });
     }
     out
 }
@@ -1536,5 +1559,32 @@ mod aumid_tests {
     #[test]
     fn desktop_process_has_no_aumid() {
         assert_eq!(super::process_aumid(std::process::id()), None);
+    }
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::{is_attention_window, is_taskbar_window};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+    };
+    use windows::core::w;
+
+    #[test]
+    fn hidden_normal_window_can_request_attention() {
+        for (style, expected) in [(WINDOW_EX_STYLE::default(), true), (WS_EX_TOOLWINDOW, false)] {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    style, w!("STATIC"), w!("Background app"), WS_OVERLAPPEDWINDOW,
+                    0, 0, 300, 200, None, None, None, None,
+                )
+                .expect("create an invisible test window")
+            };
+            let taskbar = is_taskbar_window(hwnd);
+            let attention = is_attention_window(hwnd);
+            unsafe { DestroyWindow(hwnd).expect("destroy test window") };
+            assert!(!taskbar, "hidden windows must stay out of the window list");
+            assert_eq!(attention, expected, "only a normal hidden window can signal attention");
+        }
     }
 }

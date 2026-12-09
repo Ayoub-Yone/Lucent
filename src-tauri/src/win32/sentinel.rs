@@ -1,7 +1,7 @@
 //! Hidden top-level "sentinel" window running its own message loop.
 //!
 //! It owns everything that must react even when the webviews are wedged:
-//! * global emergency hotkey Ctrl+Alt+Shift+R (RegisterHotKey)
+//! * global native-taskbar shortcut Ctrl+Alt+Shift+R (RegisterHotKey)
 //! * WM_QUERYENDSESSION / WM_ENDSESSION (logoff / shutdown) -> restore taskbar
 //! * "TaskbarCreated" broadcast (Explorer restart) -> re-apply taskbar mode
 //! * EVENT_SYSTEM_FOREGROUND WinEvent hook -> last external foreground window
@@ -59,7 +59,7 @@ const HSHELL_FLASH: usize = 0x8006;
 
 #[derive(Debug, Clone, Copy)]
 pub enum SentinelEvent {
-    EmergencyRestore,
+    TaskbarShortcut,
     SessionEnding,
     /// WM_CLOSE (e.g. a graceful `taskkill`): restore and quit the whole app.
     CloseRequested,
@@ -147,7 +147,7 @@ fn record_attention(hwnd: HWND) -> bool {
     let Some(identity) = WindowIdentity::read(hwnd) else { return false };
     if identity.process == unsafe { GetCurrentProcessId() }
         || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd
-        || !apps_enum::is_taskbar_window(hwnd)
+        || !apps_enum::is_attention_window(hwnd)
     {
         return false;
     }
@@ -227,8 +227,7 @@ fn dispatch(event: SentinelEvent) {
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_RESTORE_ID => {
-            taskbar::restore();
-            dispatch(SentinelEvent::EmergencyRestore);
+            dispatch(SentinelEvent::TaskbarShortcut);
             LRESULT(0)
         }
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_REPORT_ID => {

@@ -50,7 +50,7 @@ pub fn restore_and_quit(app: &AppHandle, reason: &str) {
     app.exit(0);
 }
 
-/// Emergency hotkey: native taskbar back, persist "native" mode, dock re-centered on primary/bottom.
+/// Tray recovery: restore the native taskbar and return the dock to the primary display.
 fn emergency_restore(app: &AppHandle) {
     taskbar::restore();
     let state = app.state::<AppState>();
@@ -372,9 +372,16 @@ pub fn run() {
 
             let sentinel_handle = handle.clone();
             sentinel::start(Box::new(move |event| match event {
-                SentinelEvent::EmergencyRestore => {
-                    diagnostics::action("hotkey", "Ctrl+Alt+Shift+R: taskbar restored");
-                    emergency_restore(&sentinel_handle)
+                SentinelEvent::TaskbarShortcut => {
+                    // Explorer calls during a mode change must leave the shell event thread free.
+                    let handle = sentinel_handle.clone();
+                    if sentinel_handle.run_on_main_thread(move || {
+                        taskbar::toggle_native_visibility();
+                        diagnostics::action("hotkey", "Ctrl+Alt+Shift+R: native taskbar display toggled");
+                        window_manager::relayout_and_broadcast(&handle);
+                    }).is_err() {
+                        taskbar::restore();
+                    }
                 }
                 SentinelEvent::SessionEnding => {
                     win32::exit_log("session ending (logoff / shutdown)");
