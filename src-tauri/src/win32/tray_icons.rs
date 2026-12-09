@@ -41,6 +41,7 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Serialize;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WAIT_TIMEOUT, WPARAM};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Registry::{
@@ -710,7 +711,9 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
         Some(TrayHost::WinForms)
     } else if class.starts_with("WPFTaskbarIcon_") {
         Some(TrayHost::Wpf)
-    } else if class == "QTrayIconMessageWindowClass" {
+    } else if class.ends_with("TrayIconMessageWindowClass") {
+        // Qt 5/6 `QSystemTrayIcon`; WeChat 4.x prefixes its class with the Qt build
+        // (`Qt51514WxTrayIconMessageWindowClass`), so match the Qt suffix, not just the exact name.
         Some(TrayHost::Qt)
     } else if class == "Electron_NotifyIconHostWindow" {
         Some(TrayHost::Electron)
@@ -804,12 +807,61 @@ struct Target {
     candidates: Vec<String>,
 }
 
+/// WeChat 4.x (Qt) must restore itself: its "closed to the tray" state is the main window moved
+/// off every monitor while still WS_VISIBLE, and forcing it back (ShowWindow / SetWindowPos) leaves
+/// a blank or inert client. Its registered `weixin://` entry point hands the show and render state
+/// back to the client. `ShowWindow` is never used on it.
+fn is_weixin_exe(exe: &str) -> bool {
+    std::path::Path::new(exe)
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("weixin.exe") || n.eq_ignore_ascii_case("wechat.exe"))
+}
+
+fn on_screen_main(w: &ProcWindow) -> bool {
+    w.visible
+        && w.main_like
+        && w.area >= 200 * 120
+        && unsafe { !MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONULL).is_invalid() }
+}
+
+/// Ask WeChat to show its own window; true once an on-screen main window appears.
+fn restore_weixin(pids: &HashSet<u32>) -> bool {
+    if apps_enum::shell_open("weixin://", None).is_err() {
+        return false;
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+        if windows_of(pids).iter().any(on_screen_main) {
+            return true;
+        }
+    }
+    false
+}
+
 fn open_target(t: &Target) -> Result<Outcome, String> {
     if t.pids.is_empty() {
         return Err("this app is no longer running".into());
     }
     let windows = windows_of(&t.pids);
+    if is_weixin_exe(&t.exe) {
+        if let Some(w) = windows.iter().filter(|w| on_screen_main(w)).max_by_key(|w| w.area).cloned() {
+            bring_to_front(&w);
+            return Ok(Outcome::Focused);
+        }
+        // Hidden / off-screen: let WeChat restore its own window (never force the HWND back).
+        if restore_weixin(&t.pids) {
+            return Ok(Outcome::Invoked);
+        }
+        return Err("WeChat did not restore its window; open it from its own tray menu".into());
+    }
     if let Some(w) = main_window(&windows, true) {
+        bring_to_front(&w);
+        return Ok(Outcome::Focused);
+    }
+    // Closed to the tray (Feishu, Discord…): the main window still exists, hidden; showing it is
+    // what "Open" means. Only then fall back to the app's own tray click / a relaunch.
+    if let Some(w) = main_window(&windows, false) {
         bring_to_front(&w);
         return Ok(Outcome::Focused);
     }
@@ -940,6 +992,7 @@ mod tests {
         assert_eq!(tray_host("WindowsForms10.Window.8.app.0.141b42a_r6_ad1"), None, "a form, not the NotifyIcon window");
         assert_eq!(tray_host("WPFTaskbarIcon_6f2d0c1e-0000-0000-0000-000000000000"), Some(TrayHost::Wpf));
         assert_eq!(tray_host("QTrayIconMessageWindowClass"), Some(TrayHost::Qt));
+        assert_eq!(tray_host("Qt51514WxTrayIconMessageWindowClass"), Some(TrayHost::Qt), "WeChat 4.x prefixes the Qt tray class");
         assert_eq!(tray_host("Electron_NotifyIconHostWindow"), Some(TrayHost::Electron));
         assert!(host_rank(TrayHost::Electron) > host_rank(TrayHost::WinForms));
         assert_eq!(tray_host("Chrome_WidgetWin_1"), None);

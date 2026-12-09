@@ -8,11 +8,11 @@ use base64::engine::general_purpose::STANDARD;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RPC_E_CHANGED_MODE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, RPC_E_CHANGED_MODE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, GetDC, GetObjectW, HBITMAP, HGDIOBJ, ReleaseDC, SelectObject,
+    DeleteDC, DeleteObject, GetDC, GetObjectW, HBITMAP, HGDIOBJ, MONITOR_DEFAULTTONULL, MonitorFromWindow, ReleaseDC, SelectObject,
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::{
@@ -31,7 +31,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, DI_MASK, DI_NORMAL, DestroyIcon, DrawIconEx, EnumChildWindows, EnumWindows, GCLP_HICON, GW_OWNER,
     GWL_EXSTYLE, GetClassLongPtrW, GetForegroundWindow, GetIconInfo, GetWindow, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG, ICONINFO, IsIconic,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG, ICONINFO, IsIconic,
     IsWindowVisible, SMTO_ABORTIFHUNG, SHOW_WINDOW_CMD, SW_RESTORE, SW_SHOWNORMAL, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindow, SwitchToThisWindow, WM_GETICON, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
@@ -984,6 +984,15 @@ pub fn activate_window(hwnd_raw: i64, icon: Option<[i32; 4]>) -> Result<(), Stri
         if !IsWindowVisible(hwnd).as_bool() {
             return Err("window no longer exists".into());
         }
+        // A tray-hidden WeChat window sits off every monitor (still WS_VISIBLE): focusing it does
+        // nothing on screen. Its own `weixin://` entry is the only way back.
+        if !on_screen(hwnd) {
+            if let Some(exe) = process_image_path(window_pid(hwnd)) {
+                if is_weixin_exe(&exe) {
+                    return if restore_weixin_windows(&exe) { Ok(()) } else { Err("WeChat did not restore its window".into()) };
+                }
+            }
+        }
         let last_external = sentinel::last_external_foreground();
         if IsIconic(hwnd).as_bool() {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -1345,19 +1354,113 @@ fn surface_existing(exe: &str) -> bool {
         return false;
     }
     // A web app's window is not its browser's: opening the browser must not just focus the PWA.
-    let Some(window) = enumerate_windows().into_iter().find(|w| w.app_id.is_none() && w.exe.eq_ignore_ascii_case(exe)) else {
-        return false;
-    };
-    unsafe {
-        if IsIconic(window.hwnd).as_bool() {
-            let _ = ShowWindow(window.hwnd, SW_RESTORE);
+    if let Some(window) =
+        enumerate_windows().into_iter().find(|w| w.app_id.is_none() && w.exe.eq_ignore_ascii_case(exe) && on_screen(w.hwnd))
+    {
+        unsafe {
             if IsIconic(window.hwnd).as_bool() {
-                return false;
+                let _ = ShowWindow(window.hwnd, SW_RESTORE);
+                if IsIconic(window.hwnd).as_bool() {
+                    return false;
+                }
             }
         }
+        focus(window.hwnd);
+        return true;
     }
-    focus(window.hwnd);
+    // WeChat 4.x "closed to the tray" is its window moved off every monitor while still visible;
+    // forcing it back leaves a blank / inert client. Only its own `weixin://` entry restores it.
+    if is_weixin_exe(exe) {
+        return restore_weixin_windows(exe);
+    }
+    // Closed to the tray (Feishu, Discord…): the main window still exists, hidden and
+    // owned by no window. Restoring it is what the click meant; launching again opens a login screen.
+    let Some(hwnd) = hidden_main_window(exe) else { return false };
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        }
+        if !IsWindowVisible(hwnd).as_bool() {
+            // Windows refused (an elevated window): let the app's own single-instance hand-off try.
+            return false;
+        }
+    }
+    focus(hwnd);
     true
+}
+
+fn is_weixin_exe(exe: &str) -> bool {
+    Path::new(exe)
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("weixin.exe") || n.eq_ignore_ascii_case("wechat.exe"))
+}
+
+/// On one of the desktop's monitors (a tray-hidden window sits at -25600, -25600).
+fn on_screen(hwnd: HWND) -> bool {
+    unsafe { !MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_invalid() }
+}
+
+/// WeChat 4.x restores itself through its registered `weixin://` entry; true once its window is
+/// back on screen. A forced ShowWindow leaves the client blank or inert, so it is never used here.
+fn restore_weixin_windows(exe: &str) -> bool {
+    if shell_open("weixin://", None).is_err() {
+        return false;
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+        if enumerate_windows().into_iter().any(|w| w.app_id.is_none() && w.exe.eq_ignore_ascii_case(exe) && on_screen(w.hwnd)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The largest hidden top-level window of `exe`: titled, unowned, not a tool window. This is the
+/// main window of an app closed to the notification area (`ShowWindow(SW_HIDE)`), still alive.
+fn hidden_main_window(exe: &str) -> Option<HWND> {
+    struct Search<'a> {
+        exe: &'a str,
+        best: Option<(HWND, i64)>,
+    }
+    unsafe extern "system" fn search_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let search = &mut *(lparam.0 as *mut Search);
+            // Visible candidates were handled by `enumerate_windows`; only hidden main windows here.
+            if IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if ex_style & WS_EX_TOOLWINDOW.0 != 0 || ex_style & WS_EX_NOACTIVATE.0 != 0 {
+                return BOOL(1);
+            }
+            // Main windows are titled and unowned; message-only and dialog windows are not.
+            if GetWindowTextLengthW(hwnd) <= 0 || !GetWindow(hwnd, GW_OWNER).unwrap_or_default().is_invalid() {
+                return BOOL(1);
+            }
+            let pid = window_pid(hwnd);
+            if pid == 0 || pid == GetCurrentProcessId() {
+                return BOOL(1);
+            }
+            if !process_image_path(pid).is_some_and(|path| path.eq_ignore_ascii_case(search.exe)) {
+                return BOOL(1);
+            }
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rect);
+            let area = (rect.right - rect.left).max(0) as i64 * (rect.bottom - rect.top).max(0) as i64;
+            if search.best.is_none_or(|(_, score)| area > score) {
+                search.best = Some((hwnd, area));
+            }
+            BOOL(1)
+        }
+    }
+    let mut search = Search { exe, best: None };
+    unsafe {
+        let _ = EnumWindows(Some(search_proc), LPARAM(&mut search as *mut _ as isize));
+    }
+    search.best.map(|(hwnd, _)| hwnd)
 }
 
 pub fn shell_open(target: &str, args: Option<&str>) -> Result<(), String> {
