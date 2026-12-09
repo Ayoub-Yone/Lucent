@@ -994,4 +994,10 @@ export const zh: Dictionary = {
   "palette.paste": "粘贴",
   "island.usbAdded": "{name} 已连接",
   "island.usbRemoved": "USB 驱动器已移除",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "从 WorkBuddy 本地用量接口读取会话与每周额度",
+  "workbuddy.session": "会话",
+  "workbuddy.weekly": "每周",
+  "workbuddy.offline": "接口连接失败",
+  "workbuddy.stale": "显示缓存数据：上次刷新失败",
 };

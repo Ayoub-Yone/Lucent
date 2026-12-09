@@ -994,4 +994,10 @@ export const ja: Dictionary = {
   "palette.paste": "貼り付け",
   "island.usbAdded": "{name} が接続されました",
   "island.usbRemoved": "USB ドライブが取り外されました",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "WorkBuddy のローカル使用状況エンドポイントからセッションと週間の上限を表示",
+  "workbuddy.session": "セッション",
+  "workbuddy.weekly": "週間",
+  "workbuddy.offline": "エンドポイントに接続できません",
+  "workbuddy.stale": "キャッシュ値: 前回の更新に失敗",
 };

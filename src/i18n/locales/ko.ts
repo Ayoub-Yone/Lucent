@@ -994,4 +994,10 @@ export const ko: Dictionary = {
   "palette.paste": "붙여넣기",
   "island.usbAdded": "{name} 연결됨",
   "island.usbRemoved": "USB 드라이브 제거됨",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "WorkBuddy 로컬 사용량 엔드포인트의 세션 및 주간 할당량",
+  "workbuddy.session": "세션",
+  "workbuddy.weekly": "주간",
+  "workbuddy.offline": "엔드포인트에 연결할 수 없음",
+  "workbuddy.stale": "캐시된 값: 마지막 새로 고침 실패",
 };

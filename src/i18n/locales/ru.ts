@@ -994,4 +994,10 @@ export const ru: Dictionary = {
   "palette.paste": "Вставить",
   "island.usbAdded": "{name} подключено",
   "island.usbRemoved": "USB-накопитель извлечён",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "Лимиты сессии и недели с локального эндпоинта WorkBuddy",
+  "workbuddy.session": "Сессия",
+  "workbuddy.weekly": "Неделя",
+  "workbuddy.offline": "Эндпоинт недоступен",
+  "workbuddy.stale": "Данные из кеша: последнее обновление не удалось",
 };

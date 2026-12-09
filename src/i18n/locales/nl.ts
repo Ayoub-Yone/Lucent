@@ -1007,4 +1007,10 @@ export const nl: Dictionary = {
   "palette.paste": "Plakken",
   "island.usbAdded": "{name} aangesloten",
   "island.usbRemoved": "USB-station verwijderd",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "Sessie- en weekquotum van het lokale WorkBuddy-endpoint",
+  "workbuddy.session": "Sessie",
+  "workbuddy.weekly": "Week",
+  "workbuddy.offline": "Endpoint onbereikbaar",
+  "workbuddy.stale": "Gegevens uit cache: laatste vernieuwing mislukt",
 };

@@ -1066,6 +1066,12 @@ const en = {
   "palette.paste": "Paste",
   "island.usbAdded": "{name} connected",
   "island.usbRemoved": "USB drive removed",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "Session and weekly quota from WorkBuddy's local usage endpoint",
+  "workbuddy.session": "Session",
+  "workbuddy.weekly": "Weekly",
+  "workbuddy.offline": "Endpoint unreachable",
+  "workbuddy.stale": "Cached numbers: the last refresh failed",
 } as const;
 
 export type TranslationKey = keyof typeof en;
@@ -2098,6 +2104,12 @@ const fr: Dictionary = {
   "palette.paste": "Coller",
   "island.usbAdded": "{name} connecté",
   "island.usbRemoved": "Clé USB retirée",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "Quotas session et semaine lus sur l'endpoint local de WorkBuddy",
+  "workbuddy.session": "Session",
+  "workbuddy.weekly": "Semaine",
+  "workbuddy.offline": "Endpoint injoignable",
+  "workbuddy.stale": "Chiffres en cache : le dernier rafraîchissement a échoué",
 };
 
 export const TRANSLATIONS: Record<Lang, Dictionary> = { en, fr, es, de, tr, ar, ja, pt, it, ru, ko, zh, nl, fa };

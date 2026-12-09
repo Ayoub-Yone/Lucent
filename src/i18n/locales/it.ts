@@ -994,4 +994,10 @@ export const it: Dictionary = {
   "palette.paste": "Incolla",
   "island.usbAdded": "{name} collegato",
   "island.usbRemoved": "Unità USB rimossa",
+  "widget.workbuddy.name": "WorkBuddy",
+  "widget.workbuddy.desc": "Quote di sessione e settimanali dall'endpoint locale di WorkBuddy",
+  "workbuddy.session": "Sessione",
+  "workbuddy.weekly": "Settimanale",
+  "workbuddy.offline": "Endpoint irraggiungibile",
+  "workbuddy.stale": "Valori in cache: ultimo aggiornamento non riuscito",
 };
