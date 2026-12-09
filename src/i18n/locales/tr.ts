@@ -996,8 +996,4 @@ export const tr: Dictionary = {
   "island.usbRemoved": "USB sürücü çıkarıldı",
   "widget.workbuddy.name": "WorkBuddy",
   "widget.workbuddy.desc": "WorkBuddy'nin yerel kullanım uç noktasından oturum ve haftalık kota",
-  "workbuddy.session": "Oturum",
-  "workbuddy.weekly": "Haftalık",
-  "workbuddy.offline": "Uç noktaya ulaşılamıyor",
-  "workbuddy.stale": "Önbellekteki değerler: son yenileme başarısız",
 };

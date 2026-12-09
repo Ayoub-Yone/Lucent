@@ -996,8 +996,4 @@ export const fa: Dictionary = {
   "island.usbRemoved": "درایو USB جدا شد",
   "widget.workbuddy.name": "WorkBuddy",
   "widget.workbuddy.desc": "سهمیه نشست و هفتگی از نقطه پایانی محلی WorkBuddy",
-  "workbuddy.session": "نشست",
-  "workbuddy.weekly": "هفتگی",
-  "workbuddy.offline": "دسترسی به سرویس ممکن نیست",
-  "workbuddy.stale": "اعداد ذخیره‌شده: آخرین به‌روزرسانی ناموفق بود",
 };

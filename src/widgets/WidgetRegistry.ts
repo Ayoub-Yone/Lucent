@@ -25,6 +25,8 @@ import {
   ListTodo,
   Mail,
   MemoryStick,
+  MessageCircle,
+  MessagesSquare,
   Music,
   Network,
   Search,
@@ -90,7 +92,7 @@ import { DayTimelineWidget, SunWidget } from "./DayWidgets";
 import { MediaFrameWidget } from "./MediaFrameWidget";
 import { UsbEjectWidget } from "./UsbEjectWidget";
 import { DesktopsWidget, ShelfWidget } from "./WorkspaceWidgets";
-import { WorkBuddyWidget } from "./WorkBuddyWidget";
+import { FeishuWidget, QoderWidget, WeChatWidget, WorkBuddyWidget } from "./SourceWidgets";
 
 const S1: Span[] = ["1x1"];
 const S12: Span[] = ["1x1", "2x1"];
@@ -102,7 +104,7 @@ const NET: Capability[] = ["network:fetch", "account:token"];
 const CAPABILITIES: Record<string, Capability[]> = {
   apps: ["system:windows", "fs:read"],
   claude: NET, chatgpt: NET, gemini: NET, grok: NET, deepseek: NET, glm: NET,
-  workbuddy: ["network:fetch"],
+  workbuddy: NET, qoder: NET, wechat: NET, feishu: NET,
   "media-frame": ["fs:appdata"],
   media: ["system:audio"],
   "screen-time": ["system:windows", "fs:appdata"],
@@ -140,7 +142,8 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "grok", name: "Grok", description: "xAI prepaid credits against your budget", category: "AI", sizes: S123, defaultSize: "2x1", icon: Bot, keywords: ["xai", "credits"], providerId: "grok", component: GrokWidget },
   { id: "deepseek", name: "DeepSeek", description: "API balance against your budget", category: "AI", sizes: S123, defaultSize: "2x1", icon: Bot, keywords: ["balance", "credits"], providerId: "deepseek", component: DeepSeekWidget },
   { id: "glm", name: "GLM", description: "Z.ai coding plan 5-hour & MCP quota", category: "AI", sizes: S123, defaultSize: "2x1", icon: Bot, keywords: ["zhipu", "z.ai", "quota"], providerId: "glm", component: GlmWidget },
-  { id: "workbuddy", name: "WorkBuddy", description: "Session and weekly quota from WorkBuddy's local usage endpoint", category: "AI", sizes: S123, defaultSize: "2x1", icon: Sparkles, keywords: ["workbuddy", "quota", "usage", "limits", "credits"], component: WorkBuddyWidget },
+  { id: "workbuddy", name: "WorkBuddy", description: "Session and weekly quota from WorkBuddy's local usage endpoint", category: "AI", sizes: S123, defaultSize: "2x1", icon: Sparkles, keywords: ["workbuddy", "quota", "usage", "limits", "credits", "额度", "用量"], component: WorkBuddyWidget },
+  { id: "qoder", name: "Qoder", description: "Fast requests and monthly credits from a local Qoder endpoint", category: "AI", sizes: S123, defaultSize: "2x1", icon: Bot, keywords: ["qoder", "credits", "quota", "alibaba", "quota"], component: QoderWidget },
 
   { id: "media-frame", name: "Image Frame", description: "Your GIF, WebP or picture in a glass frame, like an AIO cooler screen", category: "Media", sizes: ["auto"], defaultSize: "auto", icon: Images, keywords: ["gif", "image", "photo", "webp", "aio", "cadre", "picture", "loop"], component: MediaFrameWidget },
   { id: "media", name: "Now Playing", description: "Album art and playback controls for any app", category: "Media", sizes: S123, defaultSize: "2x1", icon: Music, keywords: ["music", "spotify", "smtc", "player"], component: MediaController },
@@ -159,6 +162,8 @@ const BASE_WIDGETS: Omit<WidgetDefinition, "capabilities">[] = [
   { id: "datafast", name: "DataFast", description: "Attributed revenue from analytics", category: "Revenue", sizes: S123, defaultSize: "2x1", icon: DollarSign, keywords: ["analytics", "revenue"], providerId: "datafast", component: DataFastWidget },
 
   { id: "gmail", name: "Gmail", description: "Unread count and today's new mail", category: "Social", sizes: S12, defaultSize: "2x1", icon: Mail, keywords: ["email", "inbox"], providerId: "gmail", component: GmailWidget },
+  { id: "wechat", name: "WeChat", description: "Unread messages from a local WeChat bridge", category: "Social", sizes: S12, defaultSize: "1x1", icon: MessageCircle, keywords: ["wechat", "weixin", "微信", "messages", "unread"], component: WeChatWidget },
+  { id: "feishu", name: "Feishu", description: "Unread messages from a local Feishu bridge", category: "Social", sizes: S12, defaultSize: "1x1", icon: MessagesSquare, keywords: ["feishu", "lark", "飞书", "messages", "unread"], component: FeishuWidget },
   { id: "x", name: "X", description: "Live follower counter", category: "Social", sizes: S12, defaultSize: "1x1", icon: Users, keywords: ["twitter", "followers"], providerId: "x", component: XWidget },
   { id: "youtube", name: "YouTube", description: "Live subscriber counter", category: "Social", sizes: S12, defaultSize: "1x1", icon: Users, keywords: ["subscribers", "channel"], providerId: "youtube", component: YouTubeWidget },
   { id: "instagram", name: "Instagram", description: "Live follower counter", category: "Social", sizes: S12, defaultSize: "1x1", icon: Users, keywords: ["followers", "ig"], providerId: "instagram", component: InstagramWidget },

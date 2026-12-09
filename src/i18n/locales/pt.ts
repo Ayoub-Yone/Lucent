@@ -996,8 +996,4 @@ export const pt: Dictionary = {
   "island.usbRemoved": "Unidade USB removida",
   "widget.workbuddy.name": "WorkBuddy",
   "widget.workbuddy.desc": "Cotas de sessão e semanais do endpoint local do WorkBuddy",
-  "workbuddy.session": "Sessão",
-  "workbuddy.weekly": "Semanal",
-  "workbuddy.offline": "Endpoint inacessível",
-  "workbuddy.stale": "Números em cache: a última atualização falhou",
 };

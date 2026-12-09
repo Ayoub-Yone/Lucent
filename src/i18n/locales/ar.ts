@@ -996,8 +996,4 @@ export const ar: Dictionary = {
   "island.usbRemoved": "تمت إزالة محرك USB",
   "widget.workbuddy.name": "WorkBuddy",
   "widget.workbuddy.desc": "حصص الجلسة والأسبوع من نقطة الاستخدام المحلية في WorkBuddy",
-  "workbuddy.session": "الجلسة",
-  "workbuddy.weekly": "الأسبوع",
-  "workbuddy.offline": "تعذر الوصول إلى الخدمة",
-  "workbuddy.stale": "أرقام مخزنة: فشل آخر تحديث",
 };
