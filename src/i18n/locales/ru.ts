@@ -100,6 +100,8 @@ export const ru: Dictionary = {
   "tint.ocean": "Глубокий океан",
   "settings.macosWindowAnimation": "Анимация открытия и закрытия окон в стиле macOS",
   "settings.macosWindowAnimationHint": "Эффект «джинна» при сворачивании или восстановлении окна из дока. Выкл.: анимация Windows",
+  "settings.attentionBounce": "Подпрыгивание значков при сообщениях",
+  "settings.attentionBounceHint": "Фоновое приложение запрашивает внимание (кнопка на панели задач мигала бы): его значок в доке подпрыгивает, пока вы его не откроете",
   "switch.on": "Вкл.",
   "switch.off": "Выкл.",
   "settings.windowAnimationStyle": "Стиль анимации окон",

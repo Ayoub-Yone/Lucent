@@ -100,6 +100,8 @@ export const pt: Dictionary = {
   "tint.ocean": "Oceano profundo",
   "settings.macosWindowAnimation": "Animação de abrir/fechar janelas estilo macOS",
   "settings.macosWindowAnimationHint": "Efeito gênio ao minimizar ou restaurar uma janela pelo dock. Desligado: animação do Windows",
+  "settings.attentionBounce": "Saltar ícones ao receber mensagens",
+  "settings.attentionBounceHint": "Uma app em segundo plano pede atenção (o botão da barra de tarefas piscaria): o ícone no dock salta até a abrires",
   "switch.on": "Sim",
   "switch.off": "Não",
   "settings.windowAnimationStyle": "Estilo de animação das janelas",

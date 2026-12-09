@@ -1212,6 +1212,29 @@ pub const AUTO_HIDE_MARGIN: f64 = 24.0;
 /// Reveal band: distance in px from the docked edge's last pixel row.
 pub const EDGE_REVEAL_PX: i32 = 3;
 
+/// An attention request slides every auto-hidden dock out for this long.
+pub const ATTENTION_PEEK: Duration = Duration::from_secs(3);
+static PEEK_UNTIL: Lazy<Mutex<Option<Instant>>> = Lazy::new(|| Mutex::new(None));
+
+/// Slide auto-hidden docks out (a background app asked for attention); extends an active peek.
+pub fn peek_docks(span: Duration) {
+    *PEEK_UNTIL.lock() = Some(Instant::now() + span);
+    notify_foreground_changed();
+}
+
+/// True while a peek covers `now`; clears itself once expired.
+fn peek_active(now: Instant) -> bool {
+    let mut until = PEEK_UNTIL.lock();
+    match *until {
+        Some(t) if now < t => true,
+        Some(_) => {
+            *until = None;
+            false
+        }
+        None => false,
+    }
+}
+
 /// Is the cursor within `margin` px of the docked edge of `monitor` (any monitor: the dock may move there)?
 fn near_edge(cursor: POINT, monitor: RECT, edge: DockEdge, margin: i32) -> bool {
     match edge {
@@ -1719,6 +1742,8 @@ pub fn start_fullscreen_watch(app: AppHandle) {
 
                 if hide_now == hidden {
                     if !hidden {
+                        // An attention request just slid the dock out: hold every dock open for the peek span.
+                        let attention_peek = peek_active(Instant::now());
                         // Auto-hide only runs while no fullscreen app already has the dock hidden.
                         let sample = if auto_on { sample_auto_hide(&app, dock_hwnd, edge) } else { Some((AutoHideSample::default(), None, true)) };
                         let stays = {
@@ -1738,6 +1763,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                             }
                             // A genie keeps a shown dock up but never reveals a hidden one (it woke every screen's dock).
                             s.hold |= genie && !auto.is_hidden();
+                            s.hold |= attention_peek;
                             s
                         });
                         match sample.and_then(|s| auto.step(auto_on, s, Instant::now())) {
@@ -1767,6 +1793,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                             let sample = if auto_on { sample_extra(&window, edge) } else { Some((AutoHideSample::default(), true)) };
                             let Some((mut s, near)) = sample else { continue };
                             s.hold |= genie && !machine.is_hidden();
+                            s.hold |= attention_peek;
                             if near || matches!(machine.phase, AutoHidePhase::Leaving(_)) {
                                 auto_poll = AUTO_HIDE_POLL;
                             }

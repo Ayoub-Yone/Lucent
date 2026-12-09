@@ -64,6 +64,7 @@ An unsigned NSIS installer is sometimes flagged by one or two antivirus heuristi
 |---|---|---|
 | DXGI desktop duplication + `WDA_EXCLUDEFROMCAPTURE` | The liquid glass shows what is behind the dock. Frames stay in memory, never saved or sent. | Liquid glass theme or Settings open, Windows 10 2004+ |
 | `SetWinEventHook` (out of process) | Know which window comes to the foreground, to hide the dock in front of a fullscreen game. | Always |
+| `RegisterShellHookWindow` + `SHELLHOOK` | Know which window asked for attention (its taskbar button would flash) so its dock icon can bounce. Window handles only, never titles or contents. | Always |
 | `SetWindowsHookEx(WH_MOUSE_LL)`, read-only | Spot a click on a window's Minimize button for the window animation. | Only when window animations are on |
 | `SendInput` | Ctrl+V to paste a clipboard item back, media keys, Windows key. | On a user click |
 | `AddClipboardFormatListener` | Clipboard history. Copies from password managers are ignored. | Only with the Clipboard widget |

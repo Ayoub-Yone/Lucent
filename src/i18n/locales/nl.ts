@@ -100,6 +100,8 @@ export const nl: Dictionary = {
   "tint.ocean": "Diepe oceaan",
   "settings.macosWindowAnimation": "macOS-animatie bij openen en sluiten van vensters",
   "settings.macosWindowAnimationHint": "Genie-effect wanneer een venster van een dock-app wordt geminimaliseerd of hersteld. Uit: de eigen animatie van Windows",
+  "settings.attentionBounce": "Pictogrammen laten stuiteren bij berichten",
+  "settings.attentionBounceHint": "Een app op de achtergrond vraagt aandacht (de knop op de taakbalk zou knipperen): het dockpictogram stuitert tot je de app opent",
   "switch.on": "Aan",
   "switch.off": "Uit",
   "settings.windowAnimationStyle": "Stijl van vensteranimatie",
