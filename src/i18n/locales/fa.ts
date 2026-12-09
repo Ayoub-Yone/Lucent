@@ -100,6 +100,8 @@ export const fa: Dictionary = {
   "tint.ocean": "اقیانوس عمیق",
   "settings.macosWindowAnimation": "پویانمایی باز و بسته شدن پنجره مثل macOS",
   "settings.macosWindowAnimationHint": "جلوه جن وقتی پنجره یک برنامه داک کوچک یا بازیابی می‌شود. خاموش: پویانمایی خود ویندوز",
+  "settings.attentionBounce": "جهش آیکون‌ها هنگام پیام",
+  "settings.attentionBounceHint": "وقتی برنامه‌ای در پس‌زمینه درخواست توجه می‌کند (دکمه نوار وظیفه چشمک می‌زد)، آیکون آن در داک تا بازش کنید می‌جهد",
   "switch.on": "روشن",
   "switch.off": "خاموش",
   "settings.windowAnimationStyle": "سبک پویانمایی پنجره",

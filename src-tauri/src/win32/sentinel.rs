@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW,
-    MSG, RegisterClassW, RegisterWindowMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    MSG, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WNDCLASSW,
     WM_CLOSE, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, LWA_ALPHA,
     SetLayeredWindowAttributes, ShowWindow, SW_SHOWNOACTIVATE, DestroyWindow, PostThreadMessageW, WM_QUIT, WM_DEVICECHANGE,
@@ -58,6 +58,8 @@ pub enum SentinelEvent {
     /// The laptop panel's brightness changed outside Lucent (Fn keys, Windows' slider), in percent.
     BrightnessChanged(u32),
     ForegroundChanged(isize),
+    /// A window asked for attention (its taskbar button would flash); payload = that window.
+    AttentionRequested(isize),
     /// Alt+Space (`searchHotkey`): open Lucent search.
     SearchHotkey,
     /// Ctrl+Alt+Shift+B: snapshot Lucent's state, then open the bug report.
@@ -68,6 +70,10 @@ type Callback = Box<dyn Fn(SentinelEvent) + Send + Sync>;
 
 static CALLBACK: OnceCell<Callback> = OnceCell::new();
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+/// `SHELLHOOK` message id (`RegisterWindowMessageW`): shell events, HSHELL_FLASH for attention requests.
+static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
+/// `HSHELL_FLASH` (`HSHELL_REDRAW | HSHELL_HIGHBIT`): a window asked for attention (`FlashWindowEx`).
+const HSHELL_FLASH: u32 = 0x8006;
 static LAST_EXTERNAL_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 /// Sentinel thread id (0 = not running), for `stop`.
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -182,6 +188,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         _ => {
+            let shellhook = SHELLHOOK_MSG.load(Ordering::SeqCst);
+            if shellhook != 0 && msg == shellhook {
+                // wParam = event code; HSHELL_FLASH carries the flashing window in lParam.
+                if wparam.0 as u32 == HSHELL_FLASH {
+                    dispatch(SentinelEvent::AttentionRequested(lparam.0 as isize));
+                }
+                return LRESULT(0);
+            }
             let created = TASKBAR_CREATED_MSG.load(Ordering::SeqCst);
             if created != 0 && msg == created {
                 dispatch(SentinelEvent::TaskbarRecreated);
@@ -265,6 +279,14 @@ pub fn start(callback: Callback) {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
+            // Shell hook: an app asking for attention (`FlashWindowEx`) posts HSHELL_FLASH here even
+            // though Lucent, not Explorer, draws the taskbar.
+            let shellhook = RegisterWindowMessageW(w!("SHELLHOOK"));
+            SHELLHOOK_MSG.store(shellhook, Ordering::SeqCst);
+            if !RegisterShellHookWindow(hwnd).as_bool() {
+                eprintln!("[lucent] RegisterShellHookWindow failed");
+            }
+
             if let Err(err) = RegisterHotKey(
                 Some(hwnd),
                 HOTKEY_RESTORE_ID,
@@ -310,6 +332,7 @@ pub fn start(callback: Callback) {
                 let _ = UnhookWinEvent(hook);
             }
             HWND_SENTINEL.store(0, Ordering::SeqCst);
+            SHELLHOOK_MSG.store(0, Ordering::SeqCst);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_RESTORE_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SEARCH_ID);
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_REPORT_ID);

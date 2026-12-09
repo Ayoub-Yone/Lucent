@@ -117,6 +117,18 @@ const PREVIEW_DELAY_MS = 200;
 /** Grace period to reach the card from the icon (or slide to a neighbour) before it closes. */
 const PREVIEW_GRACE_MS = 250;
 
+/** Reactive « reduce motion »: the attention bounce becomes a still dot. */
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => setReduced(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return reduced;
+}
+
 function AppButton(props: {
   app: AppEntry;
   onError: (msg: string) => void;
@@ -130,8 +142,13 @@ function AppButton(props: {
   drag: DragHandlers;
   /** `translate` while an icon is dragged (this one follows the pointer, neighbours make room). */
   dragStyle?: React.CSSProperties;
+  /** A background app asked for attention: the icon hops until dismissed. */
+  attention: boolean;
+  onAttentionDismiss: () => void;
+  /** System « reduce motion »: the attention bounce becomes a still dot. */
+  reducedMotion: boolean;
 }) {
-  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle } = props;
+  const { app, onError, onHoverStart, onHoverEnd, onDismissPreview, onChanged, dropTarget, dropCount, drag, dragStyle, attention, onAttentionDismiss, reducedMotion } = props;
   const { t } = useI18n();
   const icon = useIcon(app.iconKey);
   const [menu, setMenu] = useState(false);
@@ -168,7 +185,7 @@ function AppButton(props: {
       })
       .finally(() => (launching.current = false));
   };
-  const imgClass = `lb-dock-img ${dropTarget ? "lb-drop-target" : ""} ${bouncing ? "lb-dock-launch" : ""}`;
+  const imgClass = `lb-dock-img ${dropTarget ? "lb-drop-target" : ""} ${bouncing ? "lb-dock-launch" : ""} ${attention && !reducedMotion ? "lb-dock-attention" : ""}`;
   const away = getHub().position === "top" ? 1 : -1;
 
   /** The icon on screen (physical px): where the genie minimizes to and restores from. */
@@ -214,10 +231,14 @@ function AppButton(props: {
     showChip(session.volume);
     ipc.setAppVolume(session.pid, session.volume).catch((err) => onError(errorMessage(err)));
   };
-  const closeAll = () => app.windows.forEach((w) => ipc.closeAppWindow(w.hwnd).catch((e) => onError(errorMessage(e))));
+  const closeAll = () => {
+    onAttentionDismiss();
+    app.windows.forEach((w) => ipc.closeAppWindow(w.hwnd).catch((e) => onError(errorMessage(e))));
+  };
 
   const click = () => {
     if (drag.consumeClick()) return;
+    if (attention) onAttentionDismiss();
     onDismissPreview();
     if (!running) return launch();
     if (app.windows.length === 1) return activate(app.windows[0].hwnd);
@@ -334,6 +355,7 @@ function AppButton(props: {
         }}
         onAuxClick={(e) => {
           if (e.button !== 1) return;
+          onAttentionDismiss();
           onDismissPreview();
           if (running) closeAll();
           else launch();
@@ -341,7 +363,7 @@ function AppButton(props: {
       >
         <span
           data-mag-icon=""
-          className="flex items-center justify-center"
+          className="relative flex items-center justify-center"
           style={{ width: "var(--lb-icon)", height: "var(--lb-icon)", ["--lb-away" as string]: away }}
           // The bounce runs until the app has a window (checked once per hop, so it always lands), 10 s at most.
           onAnimationIteration={() => (running || Date.now() - bounceSince.current > 10_000) && setBouncing(false)}
@@ -357,6 +379,7 @@ function AppButton(props: {
           ) : (
             <AppWindowIcon style={{ width: "var(--lb-icon)", height: "var(--lb-icon)" }} className={`lb-muted ${imgClass}`} />
           )}
+          {attention && reducedMotion && <span className="lb-attention-dot" aria-hidden />}
         </span>
         <span
           className="absolute bottom-[2px] left-1/2 h-[3px] -translate-x-1/2 rounded-full"
@@ -410,6 +433,21 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const [hover, setHover] = useState<{ id: string; rect: DOMRect } | null>(null);
   const hoverRef = useRef(hover);
   hoverRef.current = hover;
+  // Attention requests keyed by app id: a background app asked for attention (its taskbar button would flash).
+  const [attention, setAttention] = useState<Record<string, number>>({});
+  const attentionRef = useRef(attention);
+  attentionRef.current = attention;
+  /** Just-dismissed apps: a flash still in progress must not re-arm the bounce right away. */
+  const attentionCooldown = useRef(new Map<string, number>());
+  const clearAttention = useCallback((id: string) => {
+    attentionCooldown.current.set(id, Date.now());
+    setAttention((cur) => {
+      if (cur[id] === undefined) return cur;
+      const rest = { ...cur };
+      delete rest[id];
+      return rest;
+    });
+  }, []);
   const openTimer = useRef(0);
   const closeTimer = useRef(0);
 
@@ -451,6 +489,7 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const hovered = hover ? apps.find((a) => a.id === hover.id && a.windows.length > 0) : undefined;
 
   const settings = useSettings();
+  const reducedMotion = useReducedMotion();
   const ordered = orderApps(apps, settings?.appOrder ?? []);
   const shown = preview ? ordered : orderApps(ordered, [], settings?.appsMax ?? 0);
 
@@ -592,6 +631,35 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   const [drops, setDrops] = useState<Record<string, number>>({});
   const appsRef = useRef(apps);
   appsRef.current = apps;
+  // A background app asked for attention: hop its icon until it is opened.
+  useEffect(() => {
+    if (preview) return;
+    return subscribe("apps:attention", ({ hwnd, exe }) => {
+      const list = appsRef.current;
+      const wanted = exe.toLowerCase();
+      const app = list.find((a) => a.windows.some((w) => w.hwnd === hwnd)) ?? list.find((a) => a.exePath?.toLowerCase() === wanted);
+      if (!app || app.isActive) return;
+      const dismissed = attentionCooldown.current.get(app.id);
+      if (dismissed !== undefined && Date.now() - dismissed < 2_000) return;
+      setAttention((cur) => (cur[app.id] !== undefined ? cur : { ...cur, [app.id]: Date.now() }));
+    });
+  }, [preview]);
+
+  // The app came to the foreground: the attention was handled, drop the bounce.
+  useEffect(
+    () =>
+      subscribe("apps:foreground", (hwnd) => {
+        const app = appsRef.current.find((a) => a.windows.some((w) => w.hwnd === hwnd));
+        if (app) clearAttention(app.id);
+      }),
+    [clearAttention],
+  );
+
+  // The reappearing window list says the app is now in front (the event may have named a window not listed yet).
+  useEffect(() => {
+    for (const app of apps) if (app.isActive) clearAttention(app.id);
+  }, [apps, clearAttention]);
+
   useEffect(() => {
     if (preview) return;
     const hit = (p: { x: number; y: number }) =>
@@ -650,6 +718,10 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           if (key === shownKey.current) return;
           shownKey.current = key;
           setApps(next);
+          // An app that left the dock (closed) cannot be asking for attention anymore.
+          for (const id of Object.keys(attentionRef.current)) {
+            if (!next.some((a) => a.id === id)) clearAttention(id);
+          }
         })
         .catch((e) => alive && setError(errorMessage(e)))
         .finally(() => (pending = false));
@@ -662,13 +734,13 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
       window.clearInterval(timer);
       off();
     };
-  }, [preview, reloadKey, slidAway]);
+  }, [preview, reloadKey, slidAway, clearAttention]);
 
   return (
     <div className={`flex shrink-0 items-center ${vertical ? "w-full flex-col" : "h-full"}`} title={error ?? undefined}>
       <div ref={stripRef} data-mag-group="apps" className={`flex items-center gap-[2px] ${vertical ? "w-full flex-col" : "h-full"}`}>
         {shown.map((app, i) => (
-          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} drag={handlers} dragStyle={dragStyle(i, app.id)} />
+          <AppButton key={app.id} app={app} onError={setError} onHoverStart={hoverStart} onHoverEnd={scheduleClose} onDismissPreview={dismissPreview} onChanged={reload} dropTarget={dropId === app.id} dropCount={drops[app.id] ?? 0} drag={handlers} dragStyle={dragStyle(i, app.id)} attention={attention[app.id] !== undefined} onAttentionDismiss={() => clearAttention(app.id)} reducedMotion={reducedMotion} />
         ))}
         {apps.length === 0 && <div className="whitespace-nowrap px-2 lb-muted">{t("apps.none")}</div>}
       </div>

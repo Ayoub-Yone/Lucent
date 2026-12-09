@@ -100,6 +100,8 @@ export const it: Dictionary = {
   "tint.ocean": "Oceano profondo",
   "settings.macosWindowAnimation": "Animazione di apertura/chiusura finestre stile macOS",
   "settings.macosWindowAnimationHint": "Effetto genio quando una finestra viene ridotta o ripristinata dal dock. Disattivato: animazione di Windows",
+  "settings.attentionBounce": "Fai rimbalzare le icone sui messaggi",
+  "settings.attentionBounceHint": "Un'app in background richiede attenzione (il suo pulsante della barra delle applicazioni lampeggerebbe): la sua icona nel dock rimbalza finché non la apri",
   "switch.on": "Sì",
   "switch.off": "No",
   "settings.windowAnimationStyle": "Stile di animazione delle finestre",

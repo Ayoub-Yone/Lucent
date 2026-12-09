@@ -195,6 +195,9 @@ pub struct Settings {
     /// While a fullscreen app has the dock hidden, a cursor resting still at the docked edge (no
     /// button held) for 650 ms peeks the dock. Off by default: aim flicks must never reveal it.
     pub fullscreen_dwell_reveal: bool,
+    /// A background app asked for attention (its taskbar button would flash): bounce its dock icon.
+    /// On by default; a reduced-motion setting shows a still dot instead.
+    pub attention_bounce: bool,
     /// « Masquer automatiquement le dock »: slide away when the cursor leaves, reveal at the screen edge. On for new installs.
     pub auto_hide_dock: bool,
     /// « Dock sur tous les écrans »: an extra dock on every other monitor. On by default.
@@ -302,6 +305,7 @@ impl Default for Settings {
             hide_on_fullscreen: true,
             desktop_only: false,
             fullscreen_dwell_reveal: false,
+            attention_bounce: true,
             auto_hide_dock: true,
             dock_all_monitors: true,
             glass_all_monitors: false,
@@ -535,6 +539,13 @@ mod tests {
         assert_eq!(s.time_format, "24h");
         let (s, _) = Settings::parse(r#"{"schema":8,"timeFormat":"25h"}"#);
         assert_eq!((s.time_format.as_str(), d.time_format.as_str()), ("auto", "auto"));
+    }
+
+    #[test]
+    fn attention_bounce_is_on_for_everyone_until_turned_off() {
+        assert!(Settings::default().attention_bounce);
+        assert!(Settings::parse(r#"{"schema":8}"#).0.attention_bounce, "an existing document gains the on default");
+        assert!(!Settings::parse(r#"{"schema":8,"attentionBounce":false}"#).0.attention_bounce);
     }
 
     #[test]

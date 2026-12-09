@@ -100,6 +100,8 @@ export const ar: Dictionary = {
   "tint.ocean": "محيط عميق",
   "settings.macosWindowAnimation": "حركة فتح/إغلاق النوافذ بأسلوب macOS",
   "settings.macosWindowAnimationHint": "تأثير الجني عند تصغير نافذة من الشريط أو استعادتها. عند الإيقاف: حركة Windows",
+  "settings.attentionBounce": "قفز الأيقونات عند وصول الرسائل",
+  "settings.attentionBounceHint": "عندما يطلب تطبيق في الخلفية الانتباه (كان زر شريط المهام سيومض)، تقفز أيقونته في الرصيف حتى تفتحه",
   "switch.on": "تشغيل",
   "switch.off": "إيقاف",
   "settings.windowAnimationStyle": "نمط حركة النوافذ",

@@ -100,6 +100,8 @@ export const de: Dictionary = {
   "tint.ocean": "Tiefsee",
   "settings.macosWindowAnimation": "Fensteranimation im macOS-Stil (Öffnen/Schließen)",
   "settings.macosWindowAnimationHint": "Genie-Effekt beim Minimieren oder Wiederherstellen eines Fensters über das Dock. Aus: Windows-Animation",
+  "settings.attentionBounce": "Symbole bei Nachrichten hüpfen lassen",
+  "settings.attentionBounceHint": "Eine App im Hintergrund fordert Aufmerksamkeit an (ihr Taskleistenknopf würde blinken): Ihr Dock-Symbol hüpft, bis Sie sie öffnen",
   "switch.on": "An",
   "switch.off": "Aus",
   "settings.windowAnimationStyle": "Stil der Fensteranimation",

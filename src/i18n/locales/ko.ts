@@ -100,6 +100,8 @@ export const ko: Dictionary = {
   "tint.ocean": "딥 오션",
   "settings.macosWindowAnimation": "macOS 스타일 창 열기/닫기 애니메이션",
   "settings.macosWindowAnimationHint": "독에서 창을 최소화하거나 복원할 때 지니 효과. 끔: Windows 기본 애니메이션",
+  "settings.attentionBounce": "메시지 수신 시 아이콘 튀기기",
+  "settings.attentionBounceHint": "백그라운드 앱이 주의를 요청하면(작업 표시줄 버튼이 깜박이는 대신) Dock 아이콘이 열 때까지 튑니다",
   "switch.on": "켬",
   "switch.off": "끔",
   "settings.windowAnimationStyle": "창 애니메이션 스타일",

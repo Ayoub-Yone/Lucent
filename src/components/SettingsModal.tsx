@@ -99,6 +99,7 @@ const SETTING_INDEX: Array<{ tab: Tab; label: TranslationKey; hint?: Translation
   { tab: "general", label: "settings.dockOffset", hint: "settings.dockOffsetHint" },
   { tab: "general", label: "settings.allMonitors", hint: "settings.allMonitorsHint" },
   { tab: "general", label: "settings.hideFullscreen", hint: "settings.hideFullscreenHint" },
+  { tab: "general", label: "settings.attentionBounce", hint: "settings.attentionBounceHint" },
   { tab: "general", label: "settings.macosWindowAnimation", hint: "settings.macosWindowAnimationHint" },
   { tab: "general", label: "settings.animSpeed", hint: "settings.animSpeedHint" },
   { tab: "general", label: "settings.launchAtLogin" },
@@ -483,6 +484,9 @@ function GeneralTab({ s }: { s: Settings }) {
             // Auto-hide and a reserved band exclude each other: the band would stay empty while the dock is away.
             onChange={(v) => update((x) => ({ ...x, autoHideDock: v === "auto", windowOverlap: v === "auto" ? "float" : x.windowOverlap }))}
           />
+        </Row>
+        <Row label={t("settings.attentionBounce")} hint={t("settings.attentionBounceHint")}>
+          <Toggle label={t("settings.attentionBounce")} checked={s.attentionBounce ?? true} onChange={(v) => update((x) => ({ ...x, attentionBounce: v }))} />
         </Row>
         <Row label={t("settings.windowOverlap")} hint={t("settings.windowOverlapHint")}>
           <Segmented

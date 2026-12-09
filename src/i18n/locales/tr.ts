@@ -100,6 +100,8 @@ export const tr: Dictionary = {
   "tint.ocean": "Derin Okyanus",
   "settings.macosWindowAnimation": "macOS tarzı pencere açma/kapama animasyonu",
   "settings.macosWindowAnimationHint": "Dock'taki bir pencere küçültülürken veya geri yüklenirken cin efekti. Kapalı: Windows animasyonu",
+  "settings.attentionBounce": "Mesajlarda simgeler zıplasın",
+  "settings.attentionBounceHint": "Arka plandaki bir uygulama dikkat ister (görev çubuğu düğmesi yanıp sönerdi): dock simgesi siz açana kadar zıplar",
   "switch.on": "Açık",
   "switch.off": "Kapalı",
   "settings.windowAnimationStyle": "Pencere animasyonu stili",

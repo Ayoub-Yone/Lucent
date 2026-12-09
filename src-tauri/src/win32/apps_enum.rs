@@ -529,6 +529,25 @@ mod order_tests {
     }
 }
 
+/// A window that asked for attention (`HSHELL_FLASH`), with the executable behind it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionEvent {
+    pub hwnd: i64,
+    pub exe: String,
+}
+
+/// Resolve an attention request to the app that made it. Our own windows are ignored.
+pub fn attention_event(hwnd_raw: isize) -> Option<AttentionEvent> {
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let pid = window_pid(hwnd);
+    if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return None;
+    }
+    let exe = process_image_path(pid).filter(|path| !path.is_empty())?;
+    Some(AttentionEvent { hwnd: hwnd_raw as i64, exe })
+}
+
 pub fn list_apps() -> Vec<AppEntry> {
     let raw = enumerate_windows();
     let tracked = sentinel::last_external_foreground();

@@ -100,6 +100,8 @@ export const ja: Dictionary = {
   "tint.ocean": "ディープオーシャン",
   "settings.macosWindowAnimation": "macOS風のウィンドウ開閉アニメーション",
   "settings.macosWindowAnimationHint": "Dockからウィンドウを最小化・復元するときのジニーエフェクト。オフ：Windows標準のアニメーション",
+  "settings.attentionBounce": "メッセージ受信時にアイコンを跳ねさせる",
+  "settings.attentionBounceHint": "バックグラウンドのアプリが注意を要求すると（タスクバーのボタンが点滅する代わりに）、Dock のアイコンが開くまで跳ねます",
   "switch.on": "オン",
   "switch.off": "オフ",
   "settings.windowAnimationStyle": "ウィンドウアニメーションのスタイル",

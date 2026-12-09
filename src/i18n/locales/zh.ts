@@ -100,6 +100,8 @@ export const zh: Dictionary = {
   "tint.ocean": "深海",
   "settings.macosWindowAnimation": "macOS 风格的窗口打开/关闭动画",
   "settings.macosWindowAnimationHint": "从程序坞最小化或还原窗口时的神奇效果。关闭：使用 Windows 自带动画",
+  "settings.attentionBounce": "收到消息时图标弹跳",
+  "settings.attentionBounceHint": "后台应用请求注意（任务栏按钮会闪烁）时，程序坞图标弹跳直到打开它",
   "switch.on": "开",
   "switch.off": "关",
   "settings.windowAnimationStyle": "窗口动画样式",

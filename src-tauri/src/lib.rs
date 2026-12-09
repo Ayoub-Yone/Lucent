@@ -9,7 +9,11 @@ mod storage;
 mod updater;
 mod win32;
 
-use parking_lot::RwLock;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use once_cell::sync::Lazy;
+use parking_lot::{Mutex, RwLock};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
@@ -40,6 +44,10 @@ pub struct AppState {
     pub db: Db,
     pub settings: RwLock<Settings>,
 }
+
+/// One attention slide-out per executable per window (the icon keeps bouncing; the dock stops popping).
+const ATTENTION_PEEK_WINDOW: Duration = Duration::from_secs(30);
+static ATTENTION_PEEKED: Lazy<Mutex<HashMap<String, Instant>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// Restore the native taskbar and exit the process.
 pub fn restore_and_quit(app: &AppHandle, reason: &str) {
@@ -402,6 +410,30 @@ pub fn run() {
                     // Alt+Tab / Win key out of a fullscreen game: re-evaluate the dock right now.
                     window_manager::notify_foreground_changed();
                     let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:foreground", hwnd as i64);
+                }
+                SentinelEvent::AttentionRequested(hwnd) => {
+                    // A background app asked for attention (its taskbar button would flash): bounce its
+                    // dock icon, and slide an auto-hidden dock out briefly. Never over a fullscreen app.
+                    let Some(attention) = win32::apps_enum::attention_event(hwnd) else { return };
+                    if !sentinel_handle.state::<AppState>().settings.read().attention_bounce {
+                        return;
+                    }
+                    let now = Instant::now();
+                    let key = attention.exe.to_ascii_lowercase();
+                    let peek = {
+                        let mut seen = ATTENTION_PEEKED.lock();
+                        seen.retain(|_, at| now.duration_since(*at) < ATTENTION_PEEK_WINDOW);
+                        if seen.contains_key(&key) {
+                            false
+                        } else {
+                            seen.insert(key, now);
+                            true
+                        }
+                    };
+                    if peek {
+                        window_manager::peek_docks(window_manager::ATTENTION_PEEK);
+                    }
+                    window_manager::emit_to_docks(&sentinel_handle, "apps:attention", attention);
                 }
             }));
 

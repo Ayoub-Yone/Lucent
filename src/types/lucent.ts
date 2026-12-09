@@ -107,6 +107,8 @@ export interface Settings {
   desktopOnly?: boolean;
   /** Over a fullscreen app, a still cursor resting 650 ms at the docked edge peeks the dock (off by default). */
   fullscreenDwellReveal: boolean;
+  /** Bounce the dock icon when a background app asks for attention (its taskbar button would flash). */
+  attentionBounce: boolean;
   dockAllMonitors: boolean;
   /** « Verre liquide sur tous les écrans »: extra docks get their own live capture (more CPU / RAM). */
   glassAllMonitors: boolean;
