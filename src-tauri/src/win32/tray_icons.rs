@@ -121,8 +121,6 @@ pub enum Outcome {
     Invoked,
     /// The executable was started again (single-instance apps surface their window).
     Launched,
-    /// The app's hidden main window was shown.
-    Shown,
     /// Every process exited after WM_CLOSE.
     Closed,
     /// Windows were closed, the background process was terminated.
@@ -812,7 +810,7 @@ struct Target {
 /// a blank or inert client. Its registered `weixin://` entry point hands the show and render state
 /// back to the client. `ShowWindow` is never used on it.
 fn is_weixin_exe(exe: &str) -> bool {
-    std::path::Path::new(exe)
+    Path::new(exe)
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("weixin.exe") || n.eq_ignore_ascii_case("wechat.exe"))
 }
@@ -877,10 +875,6 @@ fn open_target(t: &Target) -> Result<Outcome, String> {
     let packaged = t.exe.to_ascii_lowercase().contains("\\windowsapps\\");
     if !packaged && Path::new(&t.exe).is_file() && apps_enum::shell_open(&t.exe, None).is_ok() {
         return Ok(Outcome::Launched);
-    }
-    if let Some(w) = main_window(&windows, false) {
-        bring_to_front(&w);
-        return Ok(Outcome::Shown);
     }
     Err("this app has no window to open".into())
 }
