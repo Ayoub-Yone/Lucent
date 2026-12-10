@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowPlacement, GetWindowRect, HTTRANSPARENT,
-    IsIconic, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindow,
+    IsIconic, IsWindow, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindow,
     TranslateMessage, WINDOWPLACEMENT, WM_NCHITTEST, WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -519,7 +519,10 @@ fn spawn(hwnd: HWND, job: impl FnOnce(HWND) + Send + 'static) {
 /// False when Windows refuses (an elevated window, from this non-elevated process).
 fn set_transitions(hwnd: HWND, enabled: bool) -> bool {
     let v = BOOL::from(!enabled);
-    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const BOOL as _, size_of::<BOOL>() as u32) }.is_ok()
+    unsafe {
+        IsWindow(Some(hwnd)).as_bool()
+            && DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const BOOL as _, size_of::<BOOL>() as u32).is_ok()
+    }
 }
 
 /// Visible frame (no invisible resize borders) of a shown window.
@@ -805,11 +808,11 @@ enum MinButton {
 
 /// Could `(x, y)` be the minimize button of a window that draws its own caption buttons (answers "client")?
 /// Any press in the top 40 px over the right-hand button group (four 46 px buttons at 100 %), except the
-/// outermost 24 px (close). Button sizes vary (Riot Client: ~36 px, minimize second from the right), and a
-/// wrong guess costs nothing: the genie only runs if the window really goes iconic within 500 ms.
+/// outermost 46 px (Windows 11 Close button). Button sizes vary (Riot Client: ~36 px, minimize second from the right),
+/// and a wrong guess only starts a transition check if it really goes iconic within 500 ms.
 fn in_min_slot(frame: RECT, x: i32, y: i32, scale: f32) -> bool {
     let px = |v: f32| (v * scale).round() as i32;
-    y >= frame.top && y < frame.top + px(40.0) && x >= frame.right - px(4.0 * 46.0) && x < frame.right - px(24.0)
+    y >= frame.top && y < frame.top + px(40.0) && x >= frame.right - px(4.0 * 46.0) && x < frame.right - px(46.0)
 }
 
 pub fn set_icon_rects(rects: impl IntoIterator<Item = (isize, RECT)>) {
@@ -821,8 +824,10 @@ pub fn any_icon() -> Option<RECT> {
     ICONS.lock().values().min_by_key(|r| r.left).copied()
 }
 
-/// `WM_NCHITTEST` answer for a click on a window's own minimize button.
+/// `WM_NCHITTEST` answers for caption buttons.
 const HTMINBUTTON: usize = 8;
+const HTMAXBUTTON: usize = 9;
+const HTCLOSE: usize = 20;
 
 /// Hook thread id: 0 = no hook, `HOOK_STARTING` = spawned, not running yet.
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -921,14 +926,19 @@ fn min_button_under(pt: windows::Win32::Foundation::POINT) -> Option<(HWND, RECT
             return None;
         }
         let xy = ((pt.y as u16 as u32) << 16 | pt.x as u16 as u32) as isize;
-        let hit = |h: HWND| {
+        let hit = |h: HWND| -> Option<usize> {
             let mut out = 0usize;
             let sent = SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), LPARAM(xy), SMTO_ABORTIFHUNG, 25, Some(&mut out));
-            sent.0 != 0 && out == HTMINBUTTON
+            (sent.0 != 0).then_some(out)
         };
         // The window right under the cursor first: WinUI / UWP title bars answer from a child window.
-        if (under != root && hit(under)) || hit(root) {
+        let under_code = (under != root).then(|| hit(under)).flatten();
+        let root_code = hit(root);
+        if under_code == Some(HTMINBUTTON) || root_code == Some(HTMINBUTTON) {
             return Some((root, icon, MinButton::Reported));
+        }
+        if matches!(under_code, Some(HTMAXBUTTON | HTCLOSE)) || matches!(root_code, Some(HTMAXBUTTON | HTCLOSE)) {
+            return None;
         }
         let scale = super::os::dpi_for_window(root).max(96) as f32 / 96.0;
         in_min_slot(frame, pt.x, pt.y, scale).then_some((root, icon, MinButton::Slot))
@@ -950,21 +960,27 @@ fn on_minimize_click(hwnd: HWND, icon: RECT, kind: MinButton) {
             set_transitions(h, true);
             return;
         }
-        let Some(overlay) = Overlay::new(h, win, Rf::from_rect(icon), style) else {
-            set_transitions(h, true);
-            return;
-        };
         // A reported button: the overlay goes up at once as an exact live copy, so the window never
-        // leaves a gap. A slot guess: only once it is really minimized (the overlay is not
-        // click-through for other apps, and a wrong guess must not eat the next clicks).
+        // leaves a gap. A slot guess: wait for a real minimize before touching DWM thumbnails so a
+        // close/maximize click on custom title bars never registers a thumbnail on a closing window.
+        let mut early_overlay = None;
         if kind == MinButton::Reported {
-            overlay.frame(0.0);
-            overlay.show();
+            let Some(ov) = Overlay::new(h, win, Rf::from_rect(icon), style) else {
+                set_transitions(h, true);
+                return;
+            };
+            ov.frame(0.0);
+            ov.show();
+            early_overlay = Some(ov);
         }
         if !wait_iconic(h) {
             set_transitions(h, true);
             return;
         }
+        let Some(overlay) = early_overlay.or_else(|| Overlay::new(h, win, Rf::from_rect(icon), style)) else {
+            set_transitions(h, true);
+            return;
+        };
         // The snapshot started on the press: the smooth funnel takes over from the live copy (same
         // picture at p = 0, so the swap is invisible). Without it, the DWM copy runs the genie.
         let funnel = (style == Style::Genie)
@@ -1220,6 +1236,7 @@ mod tests {
         // 100 %: the zone spans 916..1076 in the top 40 px.
         assert!(in_min_slot(frame, 980, 60, 1.0)); // Windows-sized minimize (962..1008)
         assert!(in_min_slot(frame, 1029, 54, 1.0)); // Riot Client minimize, 71 px from the right edge
+        assert!(!in_min_slot(frame, 1060, 60, 1.0)); // left side of 46 px Windows 11 close button
         assert!(!in_min_slot(frame, 1090, 60, 1.0)); // close
         assert!(!in_min_slot(frame, 900, 60, 1.0)); // left of the buttons
         assert!(!in_min_slot(frame, 980, 95, 1.0)); // below the title bar
