@@ -2,9 +2,11 @@
 
 Floating widget dock that replaces the Windows 10/11 taskbar (x64).
 
-### [Download the latest Lucent for Windows](https://github.com/Ayoub-Yone/Lucent/releases/latest)
+> **Lucent is now [Lucent Obsidian](https://github.com/Ayoub-Yone/Lucent-Obsidian)**, rewritten as a native app with no WebView. Updating from Lucent's Settings installs it and keeps your settings. This repository holds the code of Lucent 2.x; [2.1.6](https://github.com/Ayoub-Yone/Lucent/releases/tag/v2.1.6) is its last version.
 
-1. On that page, under **Assets**, click `Lucent_<version>_x64-setup.exe`.
+### [Download Lucent Obsidian for Windows](https://github.com/Ayoub-Yone/Lucent-Obsidian/releases/latest)
+
+1. On that page, under **Assets**, click `LucentObsidian_<version>_x64-setup.exe`.
 2. Run it. If SmartScreen warns you (the app is not signed), click **More info**, then **Run anyway**.
 3. The bar appears at the bottom of the screen. Press **Ctrl + Alt + Shift + R** at any time to get the Windows taskbar back.
 
