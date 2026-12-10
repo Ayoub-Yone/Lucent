@@ -62,6 +62,11 @@ pub fn set_paused(paused: bool) {
     dxgi_capture::set_paused(paused);
 }
 
+/// Force a fresh dock backdrop capture after work-area / visibility changes.
+pub fn refresh_dock() {
+    dxgi_capture::refresh_dock();
+}
+
 pub fn status() -> String {
     if !dxgi_capture::live_supported() {
         let os = crate::win32::os::version();

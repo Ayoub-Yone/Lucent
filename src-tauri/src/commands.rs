@@ -83,6 +83,14 @@ pub fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings:
         || previous.glass_all_monitors != settings.glass_all_monitors
     {
         graphics::configure(&app, settings.uses_glass_capture(), settings.capture_visible, settings.glass_all_monitors);
+    } else if previous.auto_hide_dock != settings.auto_hide_dock || previous.reserves_space() != settings.reserves_space() {
+        graphics::refresh_dock();
+        if previous.auto_hide_dock && !settings.auto_hide_dock {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(220));
+                graphics::refresh_dock();
+            });
+        }
     }
     let providers_changed = serde_json::to_value(&previous.providers).ok() != serde_json::to_value(&settings.providers).ok();
     if previous.simulation != settings.simulation || providers_changed {
