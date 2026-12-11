@@ -32,7 +32,21 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: http: https: wgmedia: http://wgmedia.localhost glass: http://glass.localhost",
+        "media-src": "'self' data: blob: wgmedia: http://wgmedia.localhost",
+        "connect-src": "'self' ipc: http://ipc.localhost glass: http://glass.localhost wgmedia: http://wgmedia.localhost",
+        "font-src": "'self' data:",
+        "worker-src": "'self' blob:",
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      },
+      "devCsp": null
     }
   },
   "plugins": {

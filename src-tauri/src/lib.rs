@@ -404,6 +404,9 @@ pub fn run() {
                     window_manager::notify_foreground_changed();
                     let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:foreground", hwnd as i64);
                 }
+                SentinelEvent::WindowsChanged => {
+                    let _ = window_manager::emit_to_docks(&sentinel_handle, "apps:changed", ());
+                }
             }));
 
             win32::genie::set_style(&settings.window_animation_style, &settings.window_animation_speed);

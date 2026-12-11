@@ -635,11 +635,18 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
   useEffect(() => {
     let alive = true;
     let pending = false;
+    // An event that lands while a listing is in flight: list once more when it returns, or the change is lost.
+    let again = false;
     const load = () => {
-      // No 1.5 s window enumeration while slid away (fullscreen app or auto-hide). `slidAway` re-runs
-      // this effect, so the list is read the moment the dock comes back, not up to 1.5 s into view.
-      if (pending || getHub().fullscreen) return;
+      // No window enumeration while slid away (fullscreen app or auto-hide). `slidAway` re-runs
+      // this effect, so the list is read the moment the dock comes back, not up to 10 s into view.
+      if (getHub().fullscreen) return;
+      if (pending) {
+        again = true;
+        return;
+      }
       pending = true;
+      again = false;
       ipc
         .listApps()
         .then((list) => {
@@ -652,15 +659,22 @@ export function PinnedRunningApps({ preview: previewProp }: WidgetProps) {
           setApps(next);
         })
         .catch((e) => alive && setError(errorMessage(e)))
-        .finally(() => (pending = false));
+        .finally(() => {
+          pending = false;
+          if (again && alive) load();
+        });
     };
     load();
-    const timer = window.setInterval(load, 1500);
-    const off = subscribe("apps:foreground", () => window.setTimeout(load, 60));
+    // The backend pushes `apps:changed` when a window opens, closes or is renamed, and `apps:foreground` on
+    // a focus change; the slow timer only catches what no event reports (an icon or badge change).
+    const timer = window.setInterval(load, 10_000);
+    const offForeground = subscribe("apps:foreground", () => window.setTimeout(load, 60));
+    const offChanged = subscribe("apps:changed", load);
     return () => {
       alive = false;
       window.clearInterval(timer);
-      off();
+      offForeground();
+      offChanged();
     };
   }, [preview, reloadKey, slidAway]);
 
