@@ -168,16 +168,12 @@ async fn fetch_claude(ctx: &Ctx) -> R<Outcome> {
         return Ok(Outcome::Data(parse_claude_usage(&claude_oauth_usage(&token).await?)));
     }
     if ctx.settings.providers.use_local_cli_credentials {
-        // Claude Code's own sign-in (~/.claude/.credentials.json), refreshed when expired.
-        if let Some(token) = accounts::claude_cli_token(&CLIENT, false).await? {
-            let usage = match claude_oauth_usage(&token).await {
-                // Revoked early (e.g. signed in elsewhere): rotate once and retry.
-                Err(err) if err.starts_with("HTTP 401") => {
-                    let fresh = accounts::claude_cli_token(&CLIENT, true).await?.ok_or(err)?;
-                    claude_oauth_usage(&fresh).await?
-                }
-                other => other?,
-            };
+        // Claude Code's own sign-in (~/.claude/.credentials.json), read-only: Claude Code refreshes it itself.
+        if let Some(token) = accounts::claude_cli_token()? {
+            let usage = claude_oauth_usage(&token).await.map_err(|err| {
+                // Revoked early (e.g. signed in elsewhere): the same fix as an expired token.
+                if err.starts_with("HTTP 401") { accounts::CLAUDE_CLI_EXPIRED.to_string() } else { err }
+            })?;
             return Ok(Outcome::Data(parse_claude_usage(&usage)));
         }
     }

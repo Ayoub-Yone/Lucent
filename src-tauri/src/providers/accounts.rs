@@ -4,11 +4,14 @@
 //! CLI login (`claude auth login`, `codex login`, `gemini`) in a console; the browser flow writes
 //! the CLI's credential file, which lucent watches and then reads:
 //!
-//! * Claude Code: `%USERPROFILE%\.claude\.credentials.json` (`claudeAiOauth.accessToken`). When the
-//!   access token is expired it is refreshed with the stored `refreshToken` exactly as Claude Code
-//!   does, and the rotated tokens are written back atomically so Claude Code keeps working.
+//! * Claude Code: `%USERPROFILE%\.claude\.credentials.json` (`claudeAiOauth.accessToken`).
 //! * Codex CLI: `%USERPROFILE%\.codex\auth.json` (`tokens.access_token`).
 //! * Gemini CLI: `%USERPROFILE%\.gemini\oauth_creds.json` (`access_token`).
+//!
+//! The files are only ever read. They belong to the CLIs: lucent never refreshes a token with their refresh
+//! token nor writes them back, because a refresh rotates the single-use refresh token under the CLI's feet
+//! (a race with a running Claude Code can sign it out) and would make lucent a second OAuth client. An expired
+//! access token is reported, and the CLI refreshes it the next time it runs.
 //!
 //! Tokens stay in their files (owned by the CLIs) and in this process; only metrics leave it.
 
@@ -16,27 +19,22 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
-use once_cell::sync::Lazy;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
 use crate::storage::secrets;
 use crate::win32::apps_enum;
 
-/// Claude Code's public OAuth client (from the CLI itself) and token endpoint.
-const CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
-const CLAUDE_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
-/// Refresh this long before the access token actually expires.
+/// Treat a token this close to its expiry as expired: a request would race the expiry.
 const EXPIRY_SKEW_MS: i64 = 60_000;
+/// What the AI usage widget shows when Claude Code's access token has expired (or was revoked).
+pub const CLAUDE_CLI_EXPIRED: &str = "Claude Code sign-in expired. Open Claude Code once to refresh it";
 /// How long a launched CLI login is watched for new credentials.
 const LOGIN_WATCH: Duration = Duration::from_secs(10 * 60);
 
 pub const LOGIN_PROVIDERS: &[&str] = &["claude", "chatgpt", "gemini"];
-
-/// Serializes refreshes: two concurrent refreshes would burn the single-use refresh token.
-static REFRESH_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 
 fn home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(PathBuf::from)
@@ -60,17 +58,6 @@ fn str_at<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> {
     v.pointer(pointer).and_then(|x| x.as_str()).filter(|s| !s.is_empty())
 }
 
-/// Write next to the original, then rename over it: a crash never leaves a half-written file.
-fn write_atomic(path: &PathBuf, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.lucent-tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("could not replace {}: {e}", path.display())
-    })
-}
-
 // ---------------------------------------------------------------------------------------------
 // Claude Code credentials
 // ---------------------------------------------------------------------------------------------
@@ -82,65 +69,15 @@ pub fn claude_valid_token(creds: &Value, now_ms: i64) -> Option<String> {
     (expires - EXPIRY_SKEW_MS > now_ms).then(|| token.to_string())
 }
 
-/// Merge a token-endpoint response into the credentials file, keeping every other field.
-pub fn apply_claude_refresh(creds: &mut Value, response: &Value, now_ms: i64) -> Result<String, String> {
-    let access = response.get("access_token").and_then(|v| v.as_str()).ok_or("token response has no access_token")?.to_string();
-    let oauth = creds
-        .get_mut("claudeAiOauth")
-        .and_then(|o| o.as_object_mut())
-        .ok_or("credentials file has no claudeAiOauth section")?;
-    oauth.insert("accessToken".into(), json!(access));
-    if let Some(refresh) = response.get("refresh_token").and_then(|v| v.as_str()) {
-        oauth.insert("refreshToken".into(), json!(refresh));
-    }
-    if let Some(secs) = response.get("expires_in").and_then(|v| v.as_i64()) {
-        oauth.insert("expiresAt".into(), json!(now_ms + secs * 1000));
-    }
-    Ok(access)
-}
-
-async fn refresh_claude(path: &PathBuf, client: &reqwest::Client, force: bool) -> Result<String, String> {
-    let _guard = REFRESH_LOCK.lock().await;
-    // Re-read under the lock: Claude Code (or a previous call) may have refreshed meanwhile.
-    let mut creds = read_json(path).ok_or("Claude Code credentials are missing. Sign in again")?;
-    let now = Utc::now().timestamp_millis();
-    if !force {
-        if let Some(token) = claude_valid_token(&creds, now) {
-            return Ok(token);
-        }
-    }
-    let refresh = str_at(&creds, "/claudeAiOauth/refreshToken").ok_or("Claude Code session expired. Use « Se connecter avec Claude »")?;
-    let scopes = creds
-        .pointer("/claudeAiOauth/scopes")
-        .and_then(|s| s.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "))
-        .unwrap_or_else(|| "user:inference user:profile".into());
-    let resp = client
-        .post(CLAUDE_TOKEN_URL)
-        .json(&json!({ "grant_type": "refresh_token", "refresh_token": refresh, "client_id": CLAUDE_CLIENT_ID, "scope": scopes }))
-        .send()
-        .await
-        .map_err(|e| format!("network error: {e}"))?;
-    let status = resp.status();
-    let body: Value = resp.json().await.map_err(|e| format!("invalid token response: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("Claude token refresh failed (HTTP {}). Use « Se connecter avec Claude »", status.as_u16()));
-    }
-    let token = apply_claude_refresh(&mut creds, &body, Utc::now().timestamp_millis())?;
-    write_atomic(path, &creds)?;
-    Ok(token)
-}
-
-/// Claude Code's OAuth access token, refreshed when expired. `Ok(None)` = not signed in.
-pub async fn claude_cli_token(client: &reqwest::Client, force_refresh: bool) -> Result<Option<String>, String> {
+/// Claude Code's access token, read-only: `Ok(None)` = not signed in, `Err` = signed in but expired.
+pub fn claude_cli_token() -> Result<Option<String>, String> {
     let Some(path) = credentials_path("claude") else { return Ok(None) };
     let Some(creds) = read_json(&path) else { return Ok(None) };
-    if !force_refresh {
-        if let Some(token) = claude_valid_token(&creds, Utc::now().timestamp_millis()) {
-            return Ok(Some(token));
-        }
-    }
-    refresh_claude(&path, client, force_refresh).await.map(Some)
+    claude_token_or_expired(&creds, Utc::now().timestamp_millis()).map(Some)
+}
+
+fn claude_token_or_expired(creds: &Value, now_ms: i64) -> Result<String, String> {
+    claude_valid_token(creds, now_ms).ok_or_else(|| CLAUDE_CLI_EXPIRED.to_string())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -304,6 +241,7 @@ fn enable_local_cli(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn creds(expires_at: i64) -> Value {
         json!({ "claudeAiOauth": {
@@ -322,34 +260,15 @@ mod tests {
     }
 
     #[test]
-    fn refresh_response_rotates_tokens_and_keeps_other_fields() {
+    fn an_expired_cli_token_is_reported_never_refreshed() {
         let now = 1_700_000_000_000;
-        let mut c = creds(now - 1);
-        let token = apply_claude_refresh(&mut c, &json!({ "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 28800 }), now).unwrap();
-        assert_eq!(token, "new-access");
-        assert_eq!(c.pointer("/claudeAiOauth/accessToken").unwrap(), "new-access");
-        assert_eq!(c.pointer("/claudeAiOauth/refreshToken").unwrap(), "new-refresh");
-        assert_eq!(c.pointer("/claudeAiOauth/expiresAt").unwrap().as_i64(), Some(now + 28_800_000));
-        assert_eq!(c.pointer("/claudeAiOauth/subscriptionType").unwrap(), "max");
-        assert_eq!(c.pointer("/claudeAiOauth/scopes/1").unwrap(), "user:profile");
-        // A response without a rotated refresh token keeps the old one.
-        let mut c2 = creds(now - 1);
-        apply_claude_refresh(&mut c2, &json!({ "access_token": "a2", "expires_in": 60 }), now).unwrap();
-        assert_eq!(c2.pointer("/claudeAiOauth/refreshToken").unwrap(), "old-refresh");
-        assert!(apply_claude_refresh(&mut json!({}), &json!({ "access_token": "x" }), now).is_err());
-        assert!(apply_claude_refresh(&mut creds(0), &json!({ "error": "invalid_grant" }), now).is_err());
-    }
-
-    #[test]
-    fn atomic_write_replaces_the_file() {
-        let dir = std::env::temp_dir().join(format!("lucent-accounts-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(".credentials.json");
-        std::fs::write(&path, "{}").unwrap();
-        write_atomic(&path, &creds(5)).unwrap();
-        assert_eq!(read_json(&path).unwrap(), creds(5));
-        assert!(!path.with_extension("json.lucent-tmp").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(claude_token_or_expired(&creds(now + 3_600_000), now).as_deref(), Ok("old-access"));
+        assert_eq!(claude_token_or_expired(&creds(now - 1), now), Err(CLAUDE_CLI_EXPIRED.to_string()));
+        // Nothing in this module can write the CLI's file any more.
+        let source = include_str!("accounts.rs");
+        for forbidden in ["fs::write", "fs::rename", "grant_type", "oauth/token"] {
+            assert!(!source.split("#[cfg(test)]").next().unwrap().contains(forbidden), "{forbidden} is back");
+        }
     }
 
     #[test]
