@@ -2,7 +2,7 @@
 
 Floating widget dock that replaces the Windows 10/11 taskbar (x64).
 
-> **Lucent is now [Lucent Obsidian](https://github.com/Ayoub-Yone/Lucent-Obsidian)**, rewritten as a native app with no WebView. Updating from Lucent's Settings installs it and keeps your settings. This repository holds the code of Lucent 2.x; [2.1.6](https://github.com/Ayoub-Yone/Lucent/releases/tag/v2.1.6) is its last version.
+> **Lucent is now [Lucent Obsidian](https://github.com/Ayoub-Yone/Lucent-Obsidian)**, rewritten as a native app with no WebView. Updating from Lucent's Settings installs it and keeps your settings. This repository holds the code of Lucent 2.x; [2.1.6](https://github.com/Ayoub-Yone/Lucent/releases/tag/v2.1.6) is its last version. Contributions to it are [welcome](#contributing).
 
 ### [Download Lucent Obsidian for Windows](https://github.com/Ayoub-Yone/Lucent-Obsidian/releases/latest)
 
@@ -41,6 +41,15 @@ Get-FileHash .\Lucent_*_x64-setup.exe -Algorithm SHA256
 - **Windows key**: opens the Lucent menu, and a second press closes it. Shortcuts like Win+E, Win+D or Win+Shift+S still work. If the dock stops answering, Ctrl+Alt+Shift+R restores the Windows taskbar.
 - **Start button**: right-click it to use your own image or GIF, as a square icon or a wide banner.
 - The app's interface is in English, French and 12 other languages, Arabic and Persian right to left (Settings › General).
+
+## Contributing
+
+Lucent 2.x is now community-maintained. My own time goes to [Lucent Obsidian](https://github.com/Ayoub-Yone/Lucent-Obsidian), but this code stays open and pull requests are welcome.
+
+- **Where to start:** the [open issues](https://github.com/Ayoub-Yone/Lucent/issues). For a big change, open an issue first so we can agree on it.
+- **Pull requests:** one subject each, with a line on how you tested it. I read and merge them myself, so an answer can take a little time.
+- **Releases:** merged changes are in the source, for anyone who builds it. No new 2.x installer is planned, because the app's updates now lead to Lucent Obsidian.
+- **Want to take it further?** Fork it under your own name (MIT License) and open an issue with the link, so it can be listed here.
 
 ## Build from source
 
