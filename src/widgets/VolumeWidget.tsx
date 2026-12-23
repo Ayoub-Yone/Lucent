@@ -9,12 +9,14 @@
 // endpoint-volume callback, so the card never polls.
 
 import { Check, Speaker, Volume, Volume1, Volume2, VolumeX } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppIcon } from "../components/AppIcon";
 import { Popover, StableValue, WidgetCard } from "../components/ui";
+import { useHub } from "../engine/DataHub";
 import { useI18n } from "../i18n";
 import { errorMessage, ipc, on } from "../lib/ipc";
 import { usePreview } from "../lib/hooks";
+import { pollSnapshot, samePayload } from "../lib/snapshots";
 import type { AppAudio, AudioState, WidgetProps } from "../types/lucent";
 
 const EMPTY: AudioState = { available: false, volume: 0, muted: false, deviceId: "", deviceName: "", devices: [] };
@@ -30,42 +32,54 @@ const SAMPLE: AudioState = {
 // ---------------------------------------------------------------- window-local audio store
 
 let audio: AudioState = EMPTY;
-let started = false;
+let stop: (() => void) | undefined;
 const listeners = new Set<() => void>();
 
 function setAudio(next: AudioState): void {
+  if (samePayload(next, audio)) return;
   audio = next;
   for (const l of Array.from(listeners)) l();
 }
 
-function ensureStarted(): void {
-  if (started) return;
-  started = true;
-  // The worker only pushes on change, and the listener registers asynchronously: re-query once it
-  // is in place, and keep asking (every 2 s) until the default endpoint is bound.
-  void on("audio:state", setAudio).then(() => {
-    const poll = () =>
-      ipc
-        .audioState()
-        .then((s) => {
-          if (!audio.available || s.available) setAudio(s);
-          if (!s.available) window.setTimeout(poll, 2000);
-        })
-        .catch(() => window.setTimeout(poll, 2000));
-    void poll();
-  });
+function subscribeAudio(listener: () => void) {
+  listeners.add(listener);
+  if (!stop) {
+    // Subscribe first. Endpoint binding and device changes are both pushed by the worker.
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    const poll = pollSnapshot(ipc.audioState, setAudio);
+    void on("audio:state", (state) => {
+      poll.invalidate();
+      setAudio(state);
+    }).then(
+      (fn) => {
+        if (disposed) fn();
+        else {
+          unlisten = fn;
+          void poll.load();
+        }
+      },
+      () => undefined,
+    );
+    stop = () => {
+      disposed = true;
+      poll.invalidate();
+      unlisten?.();
+    };
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      stop?.();
+      stop = undefined;
+      audio = EMPTY;
+    }
+  };
 }
 
-function useAudio(): AudioState {
-  ensureStarted();
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => audio,
-  );
-}
+const sampleAudio = () => SAMPLE;
+const liveAudio = () => audio;
+const skipAudio = () => () => undefined;
 
 // ---------------------------------------------------------------- helpers
 
@@ -112,6 +126,7 @@ function VolumeSlider(props: {
     if (!el) return;
     let last = 0;
     const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0 || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
       e.preventDefault();
       e.stopPropagation();
       const now = performance.now();
@@ -144,27 +159,36 @@ function VolumeSlider(props: {
 function useAppSessions(open: boolean): [AppAudio[], (next: AppAudio[]) => void, string | null] {
   const [apps, setApps] = useState<AppAudio[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const poll = useMemo(
+    () =>
+      pollSnapshot(
+        ipc.getAudioSessions,
+        (list) => {
+          // Same sessions as a second ago: keep the array, no re-render of every row.
+          setApps((prev) => (samePayload(prev, list) ? prev : list));
+          setError(null);
+        },
+        (e) => setError(errorMessage(e)),
+      ),
+    [],
+  );
   useEffect(() => {
     if (!open) return;
-    let alive = true;
-    const load = () =>
-      ipc
-        .getAudioSessions()
-        .then((list) => {
-          if (!alive) return;
-          // Same sessions as a second ago: keep the array, no re-render of every row.
-          setApps((prev) => (JSON.stringify(prev) === JSON.stringify(list) ? prev : list));
-          setError(null);
-        })
-        .catch((e) => alive && setError(errorMessage(e)));
-    void load();
-    const timer = window.setInterval(load, 1000);
+    void poll.load();
+    const timer = window.setInterval(poll.load, 1000);
     return () => {
-      alive = false;
+      poll.invalidate();
       window.clearInterval(timer);
     };
-  }, [open]);
-  return [apps, setApps, error];
+  }, [open, poll]);
+  const accept = useCallback(
+    (next: AppAudio[]) => {
+      poll.invalidate();
+      setApps(next);
+    },
+    [poll],
+  );
+  return [apps, accept, error];
 }
 
 function AppVolumeRow({ app, onChanged, onError }: { app: AppAudio; onChanged: (list: AppAudio[]) => void; onError: (e: string) => void }) {
@@ -243,8 +267,8 @@ function AppVolumeRow({ app, onChanged, onError }: { app: AppAudio; onChanged: (
 export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
   const { t } = useI18n();
   const preview = usePreview() || !!previewProp;
-  const live = useAudio();
-  const state = preview && !live.available ? SAMPLE : live;
+  const state = useSyncExternalStore(preview ? skipAudio : subscribeAudio, preview ? sampleAudio : liveAudio);
+  const hidden = useHub((s) => s.fullscreen);
   const ref = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -290,6 +314,7 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
 
   // Wheel over the dock card itself (stopPropagation keeps the dock from scrolling horizontally).
   const onCardWheel = (e: React.WheelEvent) => {
+    if (e.deltaY === 0 || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
     e.stopPropagation();
     const now = performance.now();
     const step = wheelStep(e.deltaY, now - lastWheel.current);
@@ -297,7 +322,7 @@ export function VolumeWidget({ span, preview: previewProp }: WidgetProps) {
     stepMaster(step);
   };
 
-  const [apps, setApps, appsError] = useAppSessions(open && !preview);
+  const [apps, setApps, appsError] = useAppSessions(open && !preview && !hidden);
   const onAppError = useCallback((e: string) => setError(e), []);
 
   const setVolume = (v: number) => {

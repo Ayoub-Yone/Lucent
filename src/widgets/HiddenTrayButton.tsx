@@ -12,7 +12,7 @@
 
 import { AppWindow, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Menu, Pin, PinOff, Power, Settings, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { Popover, placeBeside } from "../components/ui";
 import { UsbDriveRows, useUsbDrives } from "./UsbEjectWidget";
 import { getHub, useHub } from "../engine/DataHub";
@@ -21,6 +21,7 @@ import { useCapture } from "../lib/hitRegions";
 import { exeKey } from "../lib/dockApps";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { patchSettings, usePreview, useSettings } from "../lib/hooks";
+import { pollSnapshot, samePayload } from "../lib/snapshots";
 import type { TrayAction, TrayIcon, WidgetProps } from "../types/lucent";
 
 const SAMPLE: TrayIcon[] = [
@@ -191,17 +192,20 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
   const pinnedKeys = useSettings()?.trayPinned ?? [];
   const isPinned = (icon: TrayIcon) => pinnedKeys.includes(exeKey(icon.exe));
 
-  const load = useCallback(() => {
-    if (getHub().fullscreen) return Promise.resolve();
-    return ipc
-      .getTrayIcons()
-      .then((list) => {
-        lastIcons = list;
-        setIcons(list);
-        setLoaded(true);
-      })
-      .catch((e) => setError(errorMessage(e)));
-  }, []);
+  const poll = useMemo(
+    () =>
+      pollSnapshot(
+        ipc.getTrayIcons,
+        (list) => {
+          lastIcons = list;
+          setIcons((prev) => (samePayload(prev, list) ? prev : list));
+          setLoaded(true);
+        },
+        (e) => setError(errorMessage(e)),
+      ),
+    [],
+  );
+  const load = useCallback(() => (getHub().fullscreen ? Promise.resolve() : poll.load()), [poll]);
 
   // Warm once so the first open is instant, then refresh only while the card is open.
   useEffect(() => {
@@ -224,6 +228,7 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     const off = subscribe("tray:icon", ({ exe, iconPng, gone }) => {
       const known = iconsRef.current.some((i) => i.exe.toLowerCase() === exe);
       if (known && !gone) {
+        poll.invalidate();
         lastIcons = iconsRef.current.map((i) => (i.exe.toLowerCase() === exe ? { ...i, iconPng: iconPng ?? i.iconPng, hasMenu: true } : i));
         iconsRef.current = lastIcons;
         setIcons(lastIcons);
@@ -235,9 +240,10 @@ export function HiddenTrayButton({ preview: previewProp }: WidgetProps) {
     });
     return () => {
       window.clearTimeout(timer);
+      poll.invalidate();
       off();
     };
-  }, [preview, load]);
+  }, [preview, load, poll]);
 
   const closeCard = useCallback(() => {
     setOpen(false);
