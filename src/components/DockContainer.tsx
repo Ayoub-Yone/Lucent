@@ -266,14 +266,32 @@ export function DockContainer() {
   // ------------------------------------------------------------ layout load / sync / persist
 
   useEffect(() => {
-    void ipc.getLayout().then((stored) => {
-      const clean = sanitizeLayout(stored);
-      setLayout(clean);
-      if (!stored) void ipc.saveLayout(clean);
-    });
-    return subscribe("layout:changed", ({ source, layout: next }) => {
-      if (source !== getCurrentWindow().label) setLayout(sanitizeLayout(next));
-    });
+    let disposed = false;
+    let epoch = 0;
+    const off = subscribe(
+      "layout:changed",
+      ({ source, layout: next }) => {
+        epoch++;
+        if (source !== getCurrentWindow().label) setLayout(sanitizeLayout(next));
+      },
+      () => {
+        if (epoch !== 0) return;
+        const at = epoch;
+        void ipc
+          .getLayout()
+          .then((stored) => {
+            if (disposed || epoch !== at) return;
+            const clean = sanitizeLayout(stored);
+            setLayout(clean);
+            if (!stored && !isExtraDock) void ipc.saveLayout(clean);
+          })
+          .catch(() => undefined);
+      },
+    );
+    return () => {
+      disposed = true;
+      off();
+    };
   }, []);
 
   const persist = useCallback((next: LayoutItem[]) => {

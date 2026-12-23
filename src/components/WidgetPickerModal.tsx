@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { WidgetBoundary } from "./ui";
 import { PreviewContext, useSettings } from "../lib/hooks";
+import { enqueueWrite } from "../lib/hubSync";
 import { errorMessage, ipc, subscribe } from "../lib/ipc";
 import { CATEGORIES, WIDGETS, categoryLabel, newInstance, sanitizeLayout, searchWidgets, widgetDescription, widgetName } from "../widgets/WidgetRegistry";
 import type { LayoutItem, Span, WidgetCategory, WidgetDefinition } from "../types/lucent";
@@ -32,6 +33,11 @@ function WidgetTile(props: { def: WidgetDefinition; count: number; onAdd: (span:
   const { t } = i18n;
   const [span, setSpan] = useState<Span>(def.defaultSize);
   const [state, setState] = useState<"idle" | "adding" | "added">("idle");
+  useEffect(() => {
+    if (state !== "added") return;
+    const timer = window.setTimeout(() => setState("idle"), 1400);
+    return () => window.clearTimeout(timer);
+  }, [state]);
   const wide = span === "3x1" || def.id === "apps";
   const Icon = def.icon;
   return (
@@ -72,7 +78,6 @@ function WidgetTile(props: { def: WidgetDefinition; count: number; onAdd: (span:
             try {
               await onAdd(span);
               setState("added");
-              window.setTimeout(() => setState("idle"), 1400);
             } catch {
               setState("idle");
             }
@@ -94,18 +99,43 @@ export function WidgetPickerModal() {
   const [layout, setLayout] = useState<LayoutItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
+  const writeQueue = useRef<ReturnType<typeof enqueueWrite> | null>(null);
+  if (!writeQueue.current) writeQueue.current = enqueueWrite();
 
   useEffect(() => {
-    void ipc.getLayout().then((l) => setLayout(sanitizeLayout(l)));
-    const off = subscribe("layout:changed", ({ layout: l }) => setLayout(sanitizeLayout(l)));
+    let disposed = false;
+    let revision = 0;
+    const load = () => {
+      const at = ++revision;
+      void ipc
+        .getLayout()
+        .then((l) => {
+          if (!disposed && at === revision) setLayout(sanitizeLayout(l));
+        })
+        .catch((err) => {
+          if (!disposed) setError(errorMessage(err));
+        });
+    };
+    const off = subscribe(
+      "layout:changed",
+      ({ layout: l }) => {
+        revision++;
+        setLayout(sanitizeLayout(l));
+      },
+      () => {
+        if (revision === 0) load();
+      },
+    );
     const onFocus = () => {
       input.current?.focus();
-      void ipc.getLayout().then((l) => setLayout(sanitizeLayout(l)));
+      load();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && void ipc.closeWindow("picker");
     window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onKey);
     return () => {
+      disposed = true;
+      revision++;
       off();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("keydown", onKey);
@@ -120,19 +150,20 @@ export function WidgetPickerModal() {
     return m;
   }, [layout]);
 
-  const add = async (def: WidgetDefinition, span: Span) => {
-    setError(null);
-    try {
-      const current = sanitizeLayout(await ipc.getLayout());
-      if (def.id === "apps" && current.some((l) => l.widgetId === "apps")) throw new Error(t("picker.appsAlreadyAdded"));
-      const next = def.id === "apps" ? [newInstance(def.id, span), ...current] : [...current, newInstance(def.id, span)];
-      await ipc.saveLayout(next);
-      setLayout(next);
-    } catch (err) {
-      setError(errorMessage(err));
-      throw err;
-    }
-  };
+  const add = (def: WidgetDefinition, span: Span) =>
+    writeQueue.current!(async () => {
+      setError(null);
+      try {
+        const current = sanitizeLayout(await ipc.getLayout());
+        if (def.id === "apps" && current.some((l) => l.widgetId === "apps")) throw new Error(t("picker.appsAlreadyAdded"));
+        const next = def.id === "apps" ? [newInstance(def.id, span), ...current] : [...current, newInstance(def.id, span)];
+        await ipc.saveLayout(next);
+        setLayout(next);
+      } catch (err) {
+        setError(errorMessage(err));
+        throw err;
+      }
+    });
 
   return (
     <div className="flex h-full w-full p-3">

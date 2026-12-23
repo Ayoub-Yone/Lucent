@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { bus } from "./EventBus";
+import { mergeCoverKept } from "../lib/hubSync";
 import { ipc, isExtraDock, subscribe } from "../lib/ipc";
 import { setTimeFormat, startTimeFormatted } from "../lib/format";
 import { normalizeLang, setActiveLang } from "../i18n";
@@ -69,6 +70,7 @@ export function getHub(): HubState {
 }
 
 export function setHub(patch: Partial<HubState>): void {
+  if ((Object.keys(patch) as (keyof HubState)[]).every((key) => patch[key] === state[key])) return;
   // Formatters and non-React code follow the language as soon as settings arrive.
   if (patch.settings) {
     setTimeFormat(patch.settings.timeFormat);
@@ -126,16 +128,55 @@ function emitCalendarTick(): void {
 /** Wire this window to the backend. `calendarTicks` drives automations (dock window only). */
 export function startHub(options: { calendarTicks?: boolean } = {}): () => void {
   const cleanups: Array<() => void> = [];
-
-  void ipc.getSettings().then((settings) => setHub({ settings, position: settings.position }));
-  void ipc.getProviders().then((list) => list.forEach(acceptProvider));
-  void ipc.mediaState().then((media) => {
-    setHub({ media });
-    bus.emit("media:state", media);
+  let disposed = false;
+  cleanups.push(() => {
+    disposed = true;
   });
 
-  cleanups.push(subscribe("settings:changed", (settings) => setHub({ settings, position: settings.position })));
-  cleanups.push(subscribe("provider:update", acceptProvider));
+  // Register listeners first so initial snapshots fetched in `ready` never overwrite newer pushed events.
+  let settingsArrived = false;
+  const acceptSettings = (settings: Settings) => setHub({ settings, position: settings.position });
+  cleanups.push(
+    subscribe(
+      "settings:changed",
+      (settings) => {
+        settingsArrived = true;
+        acceptSettings(settings);
+      },
+      () => {
+        if (settingsArrived) return;
+        void ipc
+          .getSettings()
+          .then((settings) => {
+            if (!disposed && !settingsArrived) acceptSettings(settings);
+          })
+          .catch(() => undefined);
+      },
+    ),
+  );
+
+  const providersArrived = new Set<ProviderId>();
+  cleanups.push(
+    subscribe(
+      "provider:update",
+      (result) => {
+        providersArrived.add(result.id);
+        acceptProvider(result);
+      },
+      () => {
+        void ipc
+          .getProviders()
+          .then((list) => {
+            if (disposed) return;
+            for (const result of list) {
+              if (!providersArrived.has(result.id)) acceptProvider(result);
+            }
+          })
+          .catch(() => undefined);
+      },
+    ),
+  );
+
   cleanups.push(
     subscribe("telemetry:sample", (sample) => {
       // Hidden behind a fullscreen app: keep the bus fed but skip the 1 Hz widget re-render.
@@ -149,13 +190,37 @@ export function startHub(options: { calendarTicks?: boolean } = {}): () => void 
       bus.emit("telemetry:sample", sample);
     }),
   );
+
+  let mediaArrived = false;
+  let mediaEpoch = 0;
+  const acceptMedia = (media: MediaState) => {
+    setHub({ media });
+    bus.emit("media:state", media);
+  };
+  const refreshMedia = () => {
+    const at = mediaEpoch;
+    void ipc
+      .mediaState()
+      .then((media) => {
+        if (!disposed && mediaEpoch === at) acceptMedia(media);
+      })
+      .catch(() => undefined);
+  };
   cleanups.push(
-    subscribe("media:state", ({ coverKept, ...incoming }) => {
-      // The backend leaves an unchanged cover out of the event: keep the one already here.
-      const media = coverKept ? { ...incoming, thumbnail: state.media.thumbnail } : incoming;
-      setHub({ media });
-      bus.emit("media:state", media);
-    }),
+    subscribe(
+      "media:state",
+      (incoming) => {
+        mediaArrived = true;
+        mediaEpoch++;
+        const media = mergeCoverKept(incoming, state.media);
+        acceptMedia(media);
+        // A new webview or a missed track change can leave us without the omitted cover.
+        if (incoming.coverKept && !media.thumbnail) refreshMedia();
+      },
+      () => {
+        if (!mediaArrived) refreshMedia();
+      },
+    ),
   );
   cleanups.push(
     subscribe("dock:position-changed", (position) => {
@@ -200,7 +265,7 @@ export function startHub(options: { calendarTicks?: boolean } = {}): () => void 
     );
   }
 
-  if (options.calendarTicks) {
+  if (options.calendarTicks && !isExtraDock) {
     const timer = window.setInterval(emitCalendarTick, 5000);
     cleanups.push(() => window.clearInterval(timer));
   }
