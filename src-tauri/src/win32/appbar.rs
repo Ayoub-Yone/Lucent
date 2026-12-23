@@ -85,6 +85,9 @@ pub fn band_rect(band: &Band, allowed: RECT) -> RECT {
 static DESIRED: Lazy<Mutex<Vec<Band>>> = Lazy::new(|| Mutex::new(Vec::new()));
 /// Window of each slot whose appbar the shell knows, 0 = none. Atomics so `release_all` never waits on a lock.
 static REGISTERED: [AtomicIsize; MAX_BANDS] = [const { AtomicIsize::new(0) }; MAX_BANDS];
+/// Set by `invalidate_and_sync()` so the next `sync()` re-queries `ABM_QUERYPOS` and re-applies `ABM_SETPOS`
+/// against the restored native taskbar even when a slot already had an `applied` rect.
+static RESYNC: AtomicBool = AtomicBool::new(false);
 static CLASS_READY: AtomicBool = AtomicBool::new(false);
 
 /// Sentinel-thread state: each slot's window and the rect last set for it.
@@ -110,6 +113,15 @@ pub fn set_bands(bands: Vec<Band>) {
     super::sentinel::post_appbar_sync();
 }
 
+/// Re-negotiate existing `DESIRED` bands against a newly restored native taskbar without removing them.
+pub(super) fn invalidate_and_sync() {
+    if super::taskbar::quitting() {
+        return;
+    }
+    RESYNC.store(true, Ordering::SeqCst);
+    super::sentinel::post_appbar_sync();
+}
+
 /// Explorer restarted: it forgot every appbar. Register them again.
 pub fn explorer_restarted() {
     for slot in &REGISTERED {
@@ -131,6 +143,7 @@ fn remove(hwnd: isize) {
 
 /// Give the whole screen back now (every exit path, via `taskbar::restore`). Lock-free and idempotent.
 pub fn release_all() {
+    RESYNC.store(false, Ordering::SeqCst);
     let mut any = false;
     for slot in &REGISTERED {
         let hwnd = slot.swap(0, Ordering::SeqCst);
@@ -222,10 +235,15 @@ fn create_window() -> Option<HWND> {
     }
 }
 
+fn resolve_applied(newly_registered: bool, resync: bool, applied: Option<RECT>) -> Option<RECT> {
+    if newly_registered || resync { None } else { applied }
+}
+
 /// Sentinel thread only: register / move / remove appbars until they match the wanted bands. Each rect is set only when
 /// it changes (every ABM_SETPOS makes Windows resize all maximized windows), so a re-check is cheap and loop-free.
 pub(crate) fn sync() {
     let desired = DESIRED.lock().clone();
+    let resync = RESYNC.swap(false, Ordering::SeqCst);
     let mut changed = false;
     let icons = std::cell::OnceCell::new();
     SLOTS.with(|slots| {
@@ -246,14 +264,15 @@ pub(crate) fn sync() {
                 continue;
             };
             let mut abd = appbar_data(slot.hwnd);
-            if REGISTERED[i].load(Ordering::SeqCst) == 0 {
+            let newly_registered = REGISTERED[i].load(Ordering::SeqCst) == 0;
+            if newly_registered {
                 abd.uCallbackMessage = WM_APPBAR_NOTIFY;
                 unsafe {
                     SHAppBarMessage(ABM_NEW, &mut abd);
                 }
                 REGISTERED[i].store(slot.hwnd.0 as isize, Ordering::SeqCst);
-                slot.applied = None;
             }
+            slot.applied = resolve_applied(newly_registered, resync, slot.applied);
             abd.uEdge = band.edge;
             abd.rc = band.proposed();
             unsafe {
@@ -318,5 +337,27 @@ mod tests {
         let tall = RECT { left: 0, top: 1310, right: 2560, bottom: 1368 };
         let rect = band_rect(&b, tall);
         assert_eq!(rect.bottom - rect.top, 0);
+    }
+
+    #[test]
+    fn invalidate_and_sync_preserves_desired_while_release_all_clears_registered() {
+        let band = Band::new(QHD, DockEdge::Bottom, 58.0, 1.0);
+        let prev_rect = Some(band.proposed());
+        set_bands(vec![band]);
+        REGISTERED[0].store(0x1234, Ordering::SeqCst);
+
+        invalidate_and_sync();
+
+        assert_eq!(DESIRED.lock().as_slice(), &[band], "invalidate_and_sync must keep desired bands intact");
+        assert_eq!(REGISTERED[0].load(Ordering::SeqCst), 0x1234, "invalidate_and_sync must keep live registered handles");
+        assert!(RESYNC.load(Ordering::SeqCst), "invalidate_and_sync must mark slots for re-negotiation");
+        assert_eq!(resolve_applied(false, true, prev_rect), None, "resync clears cached applied rect so ABM_SETPOS runs");
+        assert_eq!(resolve_applied(false, false, prev_rect), prev_rect, "without resync, matching applied rect stays cached");
+
+        release_all();
+
+        assert!(REGISTERED.iter().all(|slot| slot.load(Ordering::SeqCst) == 0), "release_all must clear every registered handle");
+        assert!(!RESYNC.load(Ordering::SeqCst), "release_all clears pending resync");
+        DESIRED.lock().clear();
     }
 }

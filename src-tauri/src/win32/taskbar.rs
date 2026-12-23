@@ -226,8 +226,8 @@ pub fn apply(mode: TaskbarMode) {
     }
     match mode {
         TaskbarMode::Native => {
-            restore();
-            CURRENT_MODE.store(0, Ordering::SeqCst);
+            restore_taskbar_only();
+            super::appbar::invalidate_and_sync();
         }
         TaskbarMode::AutoHide => {
             let original = capture_original_once();
@@ -295,9 +295,8 @@ pub fn cancel_quit() {
     QUITTING.store(false, Ordering::SeqCst);
 }
 
-/// Unconditional, idempotent restoration of the native taskbar (and of the full work area: « Réserver l'espace »).
-pub fn restore() {
-    super::appbar::release_all();
+/// Idempotent restoration of the native taskbar without releasing reserved AppBar bands.
+fn restore_taskbar_only() {
     show_all();
     let mut applied = true;
     if MODIFIED.swap(false, Ordering::SeqCst) {
@@ -315,6 +314,12 @@ pub fn restore() {
     if applied {
         clear_persisted();
     }
+}
+
+/// Unconditional, idempotent restoration of the native taskbar (and of the full work area: « Réserver l'espace »).
+pub fn restore() {
+    super::appbar::release_all();
+    restore_taskbar_only();
 }
 
 /// Explorer's taskbar exists: an ABM_SETSTATE sent now reaches the shell.
