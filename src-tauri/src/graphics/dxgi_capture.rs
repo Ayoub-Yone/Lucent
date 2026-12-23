@@ -259,6 +259,11 @@ fn backoff(failures: u32) -> Duration {
     Duration::from_millis((250u64 << failures.saturating_sub(1).min(5)).min(5_000))
 }
 
+fn forced_timeout_backoff(failures: &mut u32) -> Duration {
+    *failures = failures.saturating_add(1);
+    backoff(*failures)
+}
+
 // ------------------------------------------------------------------ extra docks (other monitors)
 
 /// « Verre liquide sur tous les écrans ».
@@ -379,7 +384,10 @@ fn extra_loop(app: AppHandle, label: String, slot: Arc<ExtraSlot>) {
                             slot.force.store(false, Ordering::SeqCst);
                             let _ = app.emit_to(label.as_str(), "glass:frame", seq);
                         }
-                        None => capture = None,
+                        None => {
+                            capture = None;
+                            std::thread::sleep(forced_timeout_backoff(&mut failures));
+                        }
                     }
                 }
                 continue;
@@ -530,7 +538,7 @@ struct Capture {
     desktop: RECT,
     /// One reused staging texture per region (0 = dock, 1 = Settings window).
     staging: [Option<(ID3D11Texture2D, u32, u32)>; 2],
-    metadata: Vec<u8>,
+    metadata: Vec<u32>,
     /// Settings frame being built; swapped with the published buffer (no per-frame allocation).
     scratch: Vec<u8>,
     /// Output-local region the dock frame was last read from (`None` once it may be stale): see `republish`.
@@ -539,6 +547,25 @@ struct Capture {
 
 fn contains_point(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn should_read_on_empty_metadata(total_metadata_bytes: u32) -> bool {
+    total_metadata_bytes == 0
+}
+
+fn metadata_words(total_metadata_bytes: usize) -> usize {
+    total_metadata_bytes.div_ceil(std::mem::size_of::<u32>())
+}
+
+/// Interpret `required_bytes` of `u32`-aligned DXGI metadata as `&[T]`.
+///
+/// # Safety
+/// `buf` must have been populated by DXGI up to `required_bytes`, and `align_of::<T>() <= align_of::<u32>()`.
+unsafe fn metadata_slice<T>(buf: &[u32], required_bytes: u32) -> &[T] {
+    debug_assert!(std::mem::align_of::<T>() <= std::mem::align_of::<u32>());
+    let bytes = (required_bytes as usize).min(std::mem::size_of_val(buf));
+    let count = bytes / std::mem::size_of::<T>();
+    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<T>(), count) }
 }
 
 fn intersects(a: &RECT, b: &RECT) -> bool {
@@ -607,22 +634,23 @@ impl Capture {
 
     /// True if any dirty or move rect of the current frame touches `local`.
     fn region_changed(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO, local: &RECT) -> bool {
-        let size = info.TotalMetadataBufferSize as usize;
-        if size == 0 {
-            return false;
+        if should_read_on_empty_metadata(info.TotalMetadataBufferSize) {
+            // Drivers / MPO paths can present frames with zero metadata bytes; read rather than drop.
+            return true;
         }
-        if self.metadata.len() < size {
-            self.metadata.resize(size, 0);
+        let words = metadata_words(info.TotalMetadataBufferSize as usize);
+        if self.metadata.len() < words {
+            self.metadata.resize(words, 0);
         }
+        let cap_bytes = (self.metadata.len() * std::mem::size_of::<u32>()) as u32;
         unsafe {
             let mut required = 0u32;
             if self
                 .duplication
-                .GetFrameMoveRects(size as u32, self.metadata.as_mut_ptr() as *mut DXGI_OUTDUPL_MOVE_RECT, &mut required)
+                .GetFrameMoveRects(cap_bytes, self.metadata.as_mut_ptr().cast(), &mut required)
                 .is_ok()
             {
-                let count = required as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>();
-                let moves = std::slice::from_raw_parts(self.metadata.as_ptr() as *const DXGI_OUTDUPL_MOVE_RECT, count);
+                let moves = metadata_slice::<DXGI_OUTDUPL_MOVE_RECT>(&self.metadata, required);
                 if moves.iter().any(|m| intersects(&m.DestinationRect, local)) {
                     return true;
                 }
@@ -630,11 +658,10 @@ impl Capture {
             let mut required = 0u32;
             if self
                 .duplication
-                .GetFrameDirtyRects(size as u32, self.metadata.as_mut_ptr() as *mut RECT, &mut required)
+                .GetFrameDirtyRects(cap_bytes, self.metadata.as_mut_ptr().cast(), &mut required)
                 .is_ok()
             {
-                let count = required as usize / std::mem::size_of::<RECT>();
-                let dirty = std::slice::from_raw_parts(self.metadata.as_ptr() as *const RECT, count);
+                let dirty = metadata_slice::<RECT>(&self.metadata, required);
                 return dirty.iter().any(|d| intersects(d, local));
             }
         }
@@ -903,7 +930,7 @@ pub fn start(app: AppHandle) {
                         }
                         if forced {
                             capture = None;
-                            std::thread::sleep(Duration::from_millis(50));
+                            std::thread::sleep(forced_timeout_backoff(&mut failures));
                         }
                         continue;
                     }
@@ -1095,5 +1122,39 @@ mod tests {
         let window = RECT { left: -200, top: 100, right: 800, bottom: 780 };
         let captured = RECT { left: 0, top: 100, right: 800, bottom: 780 };
         assert_eq!(inner_rect(&window, &captured), [200, 0, 800, 680]);
+    }
+
+    #[test]
+    fn metadata_buffer_satisfies_move_and_dirty_rect_alignment() {
+        assert!(std::mem::align_of::<u32>() >= std::mem::align_of::<DXGI_OUTDUPL_MOVE_RECT>());
+        assert!(std::mem::align_of::<u32>() >= std::mem::align_of::<RECT>());
+        assert_eq!(metadata_words(0), 0);
+        assert_eq!(metadata_words(1), 1);
+        assert_eq!(metadata_words(std::mem::size_of::<RECT>()), 4);
+        assert_eq!(metadata_words(std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>() + 1), 7);
+
+        let mut buf: Vec<u32> = vec![0; metadata_words(std::mem::size_of::<RECT>() * 2)];
+        // Write a RECT { left: 10, top: 20, right: 30, bottom: 40 } into the u32 buffer.
+        buf[0] = 10;
+        buf[1] = 20;
+        buf[2] = 30;
+        buf[3] = 40;
+        let rects = unsafe { metadata_slice::<RECT>(&buf, std::mem::size_of::<RECT>() as u32) };
+        assert_eq!(rects, &[RECT { left: 10, top: 20, right: 30, bottom: 40 }]);
+        assert_eq!((buf.as_ptr() as usize) % std::mem::align_of::<DXGI_OUTDUPL_MOVE_RECT>(), 0);
+    }
+
+    #[test]
+    fn empty_metadata_reads_presented_frame_instead_of_dropping() {
+        assert!(should_read_on_empty_metadata(0));
+        assert!(!should_read_on_empty_metadata(16));
+    }
+
+    #[test]
+    fn forced_timeout_backoff_progresses_beyond_initial_step() {
+        let mut failures = 0u32;
+        let waits: Vec<u128> = (0..7).map(|_| forced_timeout_backoff(&mut failures).as_millis()).collect();
+        assert_eq!(waits, [250, 500, 1000, 2000, 4000, 5000, 5000]);
+        assert_eq!(failures, 7);
     }
 }
