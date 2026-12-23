@@ -223,6 +223,48 @@ pub fn emit_to_docks<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, 
 
 static EXTRA_BUILDING: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
+fn extra_dock_index(label: &str) -> Option<usize> {
+    label.strip_prefix("dock-")?.parse::<usize>().ok().filter(|&i| i > 0)
+}
+
+/// Pure reconciliation predicate: should `dock-<extra_index>` exist given `dock_all_monitors`
+/// and `monitor_count` (count of monitors other than the main dock's monitor)?
+fn extra_dock_needed(dock_all_monitors: bool, monitor_count: usize, extra_index: usize) -> bool {
+    dock_all_monitors && extra_index > 0 && extra_index <= monitor_count
+}
+
+fn is_extra_dock_needed(app: &AppHandle, label: &str) -> bool {
+    let Some(index) = extra_dock_index(label) else {
+        return false;
+    };
+    let settings = app.state::<AppState>().settings.read().clone();
+    if !settings.dock_all_monitors {
+        return false;
+    }
+    let Some(main) = pick_monitor(app, settings.monitor.as_deref()) else {
+        return false;
+    };
+    let other_count = app
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.name() != main.name())
+        .count();
+    extra_dock_needed(settings.dock_all_monitors, other_count, index)
+}
+
+fn cleanup_extra_dock_state(label: &str) {
+    super::telemetry::set_demand(label, false);
+    graphics::dxgi_capture::drop_extra(label);
+    HIT_REGIONS.lock().remove(label);
+    OVERLAY_READY.lock().retain(|l| l != label);
+}
+
+fn destroy_extra_dock(window: &WebviewWindow) {
+    cleanup_extra_dock_state(window.label());
+    let _ = window.destroy();
+}
+
 /// One extra dock per monitor other than the main dock's (same layout, same edge). Extra docks show the
 /// theme's flat surface (the live glass capture follows the main dock only) and do not auto-hide.
 /// Returns the band each extra dock would reserve (« Réserver l'espace »).
@@ -233,11 +275,10 @@ fn sync_extra_docks(app: &AppHandle, settings: &crate::storage::settings::Settin
         Vec::new()
     };
     for window in extra_docks(app) {
-        let index: usize = window.label()[5..].parse().unwrap_or(usize::MAX);
-        if index == 0 || index > others.len() {
-            HIT_REGIONS.lock().remove(window.label());
-            OVERLAY_READY.lock().retain(|l| l != window.label());
-            let _ = window.destroy();
+        let needed = extra_dock_index(window.label())
+            .is_some_and(|index| extra_dock_needed(settings.dock_all_monitors, others.len(), index));
+        if !needed {
+            destroy_extra_dock(&window);
         }
     }
     let mut bands = Vec::new();
@@ -275,11 +316,29 @@ fn sync_extra_docks(app: &AppHandle, settings: &crate::storage::settings::Settin
             if let Some(args) = shared_browser_args(&app) {
                 builder = builder.additional_browser_args(&args);
             }
-            if let Ok(window) = builder.build() {
-                place(&window, g);
-                prepare_overlay(&window);
+            match builder.build() {
+                Ok(window) => {
+                    let app_main = app.clone();
+                    let label_main = label.clone();
+                    if app
+                        .run_on_main_thread(move || {
+                            EXTRA_BUILDING.lock().retain(|l| *l != label_main);
+                            if is_extra_dock_needed(&app_main, &label_main) {
+                                prepare_overlay(&window);
+                                layout_windows(&app_main);
+                            } else {
+                                destroy_extra_dock(&window);
+                            }
+                        })
+                        .is_err()
+                    {
+                        EXTRA_BUILDING.lock().retain(|l| *l != label);
+                    }
+                }
+                Err(_) => {
+                    EXTRA_BUILDING.lock().retain(|l| *l != label);
+                }
             }
-            EXTRA_BUILDING.lock().retain(|l| *l != label);
         });
     }
     bands
@@ -1027,7 +1086,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     result
 }
 
-/// Wraps an overlay's window procedure in `overlay_proc` once. GWLP_WNDPROC works from any thread of the process.
+/// Wraps an overlay's window procedure in `overlay_proc` once. Must run on the window-owning main thread.
 fn wrap_overlay_proc(hwnd: HWND) {
     let key = hwnd.0 as isize;
     let mut procs = OVERLAY_PROCS.lock();
@@ -1065,6 +1124,14 @@ pub fn mark_overlay_ready(app: &AppHandle, label: &str) {
     if !is_dock_label(label) && label != "toast" {
         return;
     }
+    if label.starts_with("dock-") && !is_extra_dock_needed(app, label) {
+        if let Some(window) = app.get_webview_window(label) {
+            destroy_extra_dock(&window);
+        } else {
+            cleanup_extra_dock_state(label);
+        }
+        return;
+    }
     {
         let mut ready = OVERLAY_READY.lock();
         if ready.iter().any(|l| l == label) {
@@ -1094,6 +1161,9 @@ pub fn show_no_activate(window: &WebviewWindow) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        if window.label().starts_with("dock-") {
+            graphics::dxgi_capture::wake();
         }
     }
 }
@@ -1722,15 +1792,24 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     let app_in_front = desktop_only && !desktop_in_front(foreground_info(unsafe { GetForegroundWindow() }).as_ref());
                     fullscreen = app_in_front || (enabled && fullscreen_in_front(dock_hwnd));
                     // Each extra dock hides only for a fullscreen app on its own monitor.
-                    for window in extra_docks(&app) {
+                    let docks = extra_docks(&app);
+                    extra_hidden.retain(|label, _| docks.iter().any(|w| w.label() == label));
+                    let mut extra_changed = false;
+                    for window in docks {
                         let Ok(raw) = window.hwnd() else { continue };
                         let hide = app_in_front || (enabled && fullscreen_in_front(HWND(raw.0)));
                         let was = extra_hidden.insert(window.label().to_string(), hide).unwrap_or(false);
+                        if hide != was {
+                            extra_changed = true;
+                        }
                         if hide && !was {
                             hide_overlay(&window);
                         } else if !hide && (was || foreground_changed) {
                             show_no_activate(&window);
                         }
+                    }
+                    if extra_changed {
+                        graphics::dxgi_capture::wake();
                     }
                 }
                 // Edge hover never reveals the dock over a fullscreen app (aim flicks); only the opt-in
@@ -1830,11 +1909,15 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                                 Some(AutoHideEffect::StartHide) => {
                                     let _ = app.emit("dock:autohide-extra", (label, true));
                                 }
+                                Some(AutoHideEffect::FinishHide) => {
+                                    graphics::dxgi_capture::extra_tucked(&label, true);
+                                }
                                 Some(AutoHideEffect::Reveal) => {
                                     show_no_activate(&window);
+                                    graphics::dxgi_capture::extra_tucked(&label, false);
                                     let _ = app.emit("dock:autohide-extra", (label, false));
                                 }
-                                _ => {}
+                                None => {}
                             }
                         }
                         // Watchdog: a hold whose close event never came (pointerleave lost when the window went
@@ -2492,6 +2575,23 @@ mod tests {
         assert_eq!(DockEdge::parse("bottom"), DockEdge::Bottom);
         assert_eq!(DockEdge::parse("sideways"), DockEdge::Bottom);
         assert_eq!(DockEdge::Top.as_str(), "top");
+    }
+
+    #[test]
+    fn extra_dock_needed_reconciles_setting_monitors_and_index() {
+        assert!(!extra_dock_needed(false, 2, 1));
+        assert!(!extra_dock_needed(false, 0, 1));
+        assert!(!extra_dock_needed(true, 0, 1));
+        assert!(!extra_dock_needed(true, 2, 0));
+        assert!(extra_dock_needed(true, 2, 1));
+        assert!(extra_dock_needed(true, 2, 2));
+        assert!(!extra_dock_needed(true, 2, 3));
+
+        assert_eq!(extra_dock_index("dock-1"), Some(1));
+        assert_eq!(extra_dock_index("dock-2"), Some(2));
+        assert_eq!(extra_dock_index("dock-0"), None);
+        assert_eq!(extra_dock_index("dock"), None);
+        assert_eq!(extra_dock_index("dock-abc"), None);
     }
 }
 
