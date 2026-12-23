@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { MAG_PEAK, magnifyScale, maxIconScale, springStep } from "../src/lib/magnify.ts";
 import { SIZES, brightDiffusion, frostPreset } from "../src/engine/ThemeEngine.ts";
+import { clampFrameDt, createGlassPuller } from "../src/lib/glassPull.ts";
 
 // Magnification profile: 1.34x hovered, 0.84x / 0.92x neighbours, 1x beyond.
 assert.equal(MAG_PEAK, 1.34);
@@ -68,5 +69,80 @@ for (const level of [0, 0.2, 0.5, 1]) {
 }
 // The default glass over a white page gets a light frost (~5 px more blur): text behind softens, the glass stays clear.
 assert.ok(radius(brightDiffusion(frostPreset("liquid-glass", 0.2), 1)) > 6 && radius(brightDiffusion(frostPreset("liquid-glass", 0.2), 1)) < 9);
+
+// Frame dt clamping: negative ResizeObserver deltas clamp to 0, first frame is non-negative, upper cap is 0.1s.
+assert.equal(clampFrameDt(100, 120), 0);
+assert.ok(clampFrameDt(1000, 0) >= 0);
+assert.equal(clampFrameDt(500, 100), 0.1);
+assert.equal(clampFrameDt(116, 100), 0.016);
+
+// Glass frame puller: a failing fetch advances fetched=seq (no infinite spin), while mid-flight requests trigger one follow-up.
+{
+  const seen = [];
+  const puller = createGlassPuller(async (seq) => {
+    seen.push(seq);
+    throw new Error("network down");
+  });
+  await puller.request(5);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(seen, [5]);
+  assert.equal(puller.wanted, 5);
+  assert.equal(puller.fetched, 5);
+  assert.equal(puller.inflight, false);
+}
+
+{
+  const seen = [];
+  let releaseFirst;
+  const firstDone = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const puller = createGlassPuller(async (seq) => {
+    seen.push(seq);
+    if (seq === 5) {
+      await firstDone;
+      throw new Error("first failed");
+    }
+  });
+  const firstRun = puller.request(5);
+  assert.equal(puller.inflight, true);
+  await puller.request(6);
+  assert.deepEqual(seen, [5]);
+  releaseFirst();
+  await firstRun;
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(seen, [5, 6]);
+  assert.equal(puller.wanted, 6);
+  assert.equal(puller.fetched, 6);
+  assert.equal(puller.inflight, false);
+}
+
+{
+  const seen = [];
+  let releaseFirst;
+  const firstDone = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const puller = createGlassPuller(async (seq) => {
+    seen.push(seq);
+    if (seq === 1) await firstDone;
+  });
+  const firstRun = puller.request(1);
+  await puller.request(2);
+  puller.dispose();
+  releaseFirst();
+  await firstRun;
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(seen, [1]);
+  assert.equal(puller.disposed, true);
+  await puller.request(3);
+  assert.deepEqual(seen, [1]);
+  puller.reset();
+  assert.equal(puller.disposed, false);
+  assert.equal(puller.wanted, 0);
+  assert.equal(puller.fetched, -1);
+  await puller.request(4);
+  assert.deepEqual(seen, [1, 4]);
+}
 
 console.log("check-glass: ok");

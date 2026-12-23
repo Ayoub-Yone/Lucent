@@ -34,6 +34,7 @@ import { useEffect, useRef, useState } from "react";
 import { brightDiffusion, type FrostPreset } from "../engine/ThemeEngine";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isExtraDock, subscribe } from "../lib/ipc";
+import { clampFrameDt, createGlassPuller } from "../lib/glassPull";
 import { MAG_HEADROOM, getGlassHover, onGlassHover } from "../lib/magnify";
 
 /** Transparent CSS px around the pill inside the canvas: bulge, stretch and drop shadow room. */
@@ -755,9 +756,6 @@ export function LiquidGlassCanvas(props: {
     // GPU process reset (driver update or reset, DWM restart): every GL object is gone until the
     // context comes back, so nothing is drawn or uploaded meanwhile and the CSS fallback shows.
     let lost = false;
-    let inflight = false;
-    let wanted = 0;
-    let fetched = -1;
     let hasFrame = false;
     let raf = 0;
     let lum = -1;
@@ -793,7 +791,7 @@ export function LiquidGlassCanvas(props: {
       renderer.bulge = bulgeRef.current ? 1 : 0;
       let ok = renderer.prepare(frost);
       if (ok) {
-        const dt = easedAt ? Math.min(0.1, (now - easedAt) / 1000) : 0;
+        const dt = clampFrameDt(now, easedAt);
         easedAt = now;
         const target = renderer.luminance;
         const k = 1 - Math.exp(-dt / LUM_TAU);
@@ -828,11 +826,8 @@ export function LiquidGlassCanvas(props: {
     };
     redraw.current = scheduleDraw;
 
-    const pull = async () => {
-      if (inflight || disposed || wanted === fetched) return;
-      inflight = true;
-      const seq = wanted;
-      try {
+    const puller = createGlassPuller(
+      async (seq) => {
         const resp = await fetch(`${CAPTURE_URL}?t=${seq}${CAPTURE_DOCK}`, { cache: "no-store" });
         if (resp.status === 200) {
           const w = Number(resp.headers.get("X-Width"));
@@ -843,14 +838,9 @@ export function LiquidGlassCanvas(props: {
             scheduleDraw();
           }
         }
-        fetched = seq;
-      } catch (err) {
-        console.warn("[lucent] glass frame fetch failed", err);
-      } finally {
-        inflight = false;
-        if (wanted !== fetched) void pull();
-      }
-    };
+      },
+      (err) => console.warn("[lucent] glass frame fetch failed", err),
+    );
 
     // Device-pixel layout size: unlike getBoundingClientRect it ignores the pill's slide-away scale (0.94), which
     // left the buffer under-resolved after a reveal, and it also fires when the dock moves to a screen of another scale.
@@ -895,17 +885,16 @@ export function LiquidGlassCanvas(props: {
     const off = solidRef.current
       ? () => undefined
       : subscribe("glass:frame", (seq) => {
-          wanted = seq;
-          void pull();
+          void puller.request(seq);
         });
     // Pick up a frame captured before this component mounted.
     if (!solidRef.current) {
-      wanted = Number.MAX_SAFE_INTEGER;
-      void pull();
+      void puller.request(Number.MAX_SAFE_INTEGER);
     }
 
     return () => {
       disposed = true;
+      puller.dispose();
       redraw.current = null;
       rendererRef.current = null;
       off();
