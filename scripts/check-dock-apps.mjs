@@ -30,3 +30,68 @@ assert.deepEqual(moveId(["a", "b", "c", "d"], 3, 0), ["d", "a", "b", "c"]);
 assert.deepEqual(moveId(["a", "b"], 1, 9), ["a", "b"]);
 
 console.log("dock apps: ok");
+
+import { createSettingsPatcher, pollSnapshot, samePayload } from "../src/lib/snapshots.ts";
+
+const appList = [{ id: "A", windows: [{ active: true, title: "Now" }], path: null }];
+assert.ok(samePayload(appList, structuredClone(appList)));
+assert.ok(!samePayload(appList, [{ ...appList[0], windows: [{ active: false, title: "Now" }] }]));
+assert.ok(!samePayload([1, 2], [2, 1]));
+assert.ok(!samePayload([], {}));
+assert.ok(!samePayload({ a: null }, { b: null }));
+
+let reads = 0;
+const accepted = [];
+const poll = pollSnapshot(async () => ++reads, (v) => accepted.push(v));
+const firstRead = poll.load();
+void poll.load();
+poll.invalidate();
+await Promise.all([firstRead, poll.load()]);
+assert.deepEqual(accepted, [2]);
+
+const stale = pollSnapshot(async () => { throw Error("offline"); }, assert.fail, () => accepted.push("error"));
+const rejected = stale.load();
+stale.invalidate();
+await rejected;
+await stale.load();
+assert.deepEqual(accepted, [2, "error"]);
+
+// createSettingsPatcher: serialization, resolved write-back, and rollback without poisoning
+{
+  let stored = { theme: "dark", size: 1, extra: "init" };
+  let applied = structuredClone(stored);
+  const history = [];
+  const patch = createSettingsPatcher(
+    () => applied,
+    async (next) => {
+      await new Promise((r) => setTimeout(r, 10));
+      if (next.size < 0) throw new Error("invalid size");
+      stored = { ...next, extra: `saved-${next.size}` };
+      return stored;
+    },
+    (s) => {
+      applied = s;
+      history.push(structuredClone(s));
+    },
+  );
+
+  // Concurrent patches must run sequentially and observe resolved values from earlier writes.
+  const [r1, r2] = await Promise.all([
+    patch((s) => ({ ...s, theme: "light" })),
+    patch((s) => ({ ...s, size: s.size + 1 })),
+  ]);
+  assert.deepEqual(r1, { theme: "light", size: 1, extra: "saved-1" });
+  assert.deepEqual(r2, { theme: "light", size: 2, extra: "saved-2" });
+  assert.deepEqual(applied, r2);
+
+  // Failed write rolls back to prev and does not poison subsequent writes.
+  await assert.rejects(patch((s) => ({ ...s, size: -1 })), /invalid size/);
+  assert.deepEqual(applied, r2);
+
+  const r3 = await patch((s) => ({ ...s, size: 5 }));
+  assert.deepEqual(r3, { theme: "light", size: 5, extra: "saved-5" });
+  assert.deepEqual(applied, r3);
+  assert.equal(history.at(-1).extra, "saved-5");
+}
+
+console.log("snapshots: ok");
