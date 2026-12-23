@@ -32,8 +32,8 @@
 //!   the glass (frames that must be taken then, on open / move, get the pointer box painted over).
 //! * « Verre liquide sur tous les écrans » (off by default): each extra dock (`dock-1`…, one per other
 //!   monitor) gets its own thread, D3D device and duplication of its own output (`extra_loop`), excluded
-//!   from capture like the main dock, served as `glass://capture?dock=<label>`. Same idle gating, at most 15 fps; it polls
-//!   every 250 ms instead of parking while its dock is hidden. Off: threads end, exclusions are dropped.
+//!   from capture like the main dock, served as `glass://capture?dock=<label>`. Same idle gating, at most 15 fps; it parks
+//!   until visibility or settings change. Off: threads end, exclusions are dropped.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -138,7 +138,7 @@ fn set_status(s: &str) {
     }
 }
 
-fn wake() {
+pub(crate) fn wake() {
     let _guard = WAKE.0.lock();
     WAKE.1.notify_all();
 }
@@ -268,9 +268,31 @@ static EXTRAS: Lazy<Mutex<HashMap<String, Arc<ExtraSlot>>>> = Lazy::new(|| Mutex
 
 struct ExtraSlot {
     hwnd: isize,
+    tucked: AtomicBool,
     rect: Mutex<RECT>,
     frame: Mutex<FrameBuffer>,
     force: AtomicBool,
+}
+
+fn extra_slot_should_capture(enabled: bool, snapshot: bool, tucked: bool, window_visible: bool) -> bool {
+    enabled && !snapshot && !tucked && window_visible
+}
+
+pub(crate) fn extra_tucked(label: &str, tucked: bool) {
+    if let Some(slot) = EXTRAS.lock().get(label) {
+        slot.tucked.store(tucked, Ordering::Release);
+    }
+    wake();
+}
+
+pub(crate) fn drop_extra(label: &str) {
+    let removed = EXTRAS.lock().remove(label);
+    if let Some(slot) = removed {
+        if slot.hwnd != 0 {
+            set_affinity(slot.hwnd, WDA_NONE);
+        }
+    }
+    wake();
 }
 
 pub fn set_extra_enabled(enabled: bool) {
@@ -283,6 +305,7 @@ pub fn set_extra_enabled(enabled: bool) {
     for slot in slots {
         set_affinity(slot.hwnd, WDA_NONE);
     }
+    wake();
 }
 
 /// An extra dock reported its pill (screen px): start its capture, or move it.
@@ -296,13 +319,23 @@ pub fn set_extra_rect(app: &AppHandle, label: &str, hwnd: isize, rect: RECT) {
         if *current != rect {
             *current = rect;
             slot.force.store(true, Ordering::SeqCst);
+            drop(current);
+            drop(map);
+            wake();
         }
         return;
     }
     // New dock, or its window was rebuilt (monitor change): a fresh slot; the old thread sees it replaced.
-    let slot = Arc::new(ExtraSlot { hwnd, rect: Mutex::new(rect), frame: Mutex::new(FrameBuffer::empty()), force: AtomicBool::new(true) });
+    let slot = Arc::new(ExtraSlot {
+        hwnd,
+        tucked: AtomicBool::new(false),
+        rect: Mutex::new(rect),
+        frame: Mutex::new(FrameBuffer::empty()),
+        force: AtomicBool::new(true),
+    });
     map.insert(label.to_string(), slot.clone());
     drop(map);
+    wake();
     let (app, label) = (app.clone(), label.to_string());
     let _ = std::thread::Builder::new().name(format!("lucent-dxgi-{label}")).spawn(move || extra_loop(app, label, slot));
 }
@@ -327,9 +360,16 @@ fn extra_loop(app: AppHandle, label: String, slot: Arc<ExtraSlot>) {
             }
             return;
         }
-        // Nothing to draw: not liquid glass, snapshot mode, or the dock hidden (fullscreen on its screen).
-        let glass = ENABLED.load(Ordering::SeqCst) && !SNAPSHOT.load(Ordering::SeqCst);
-        let active = glass && unsafe { IsWindowVisible(hwnd) }.as_bool();
+        // Nothing to draw: not liquid glass, snapshot mode, tucked by auto-hide, or hidden (fullscreen on its screen).
+        let is_active = || {
+            extra_slot_should_capture(
+                ENABLED.load(Ordering::SeqCst),
+                SNAPSHOT.load(Ordering::SeqCst),
+                slot.tucked.load(Ordering::Acquire),
+                unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            )
+        };
+        let active = is_active();
         // Excluded only while its live glass is on screen (see the module notes on NVIDIA capture).
         if set_affinity(slot.hwnd, if active { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) && active {
             // DWM applies the exclusion on a later composition: a capture now would still contain the dock.
@@ -340,7 +380,10 @@ fn extra_loop(app: AppHandle, label: String, slot: Arc<ExtraSlot>) {
         if !active {
             capture = None;
             slot.force.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(250));
+            let mut guard = WAKE.0.lock();
+            if !is_active() && EXTRAS.lock().get(&label).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                WAKE.1.wait_for(&mut guard, PARK_TIMEOUT);
+            }
             continue;
         }
         let rect = *slot.rect.lock();
@@ -1095,5 +1138,40 @@ mod tests {
         let window = RECT { left: -200, top: 100, right: 800, bottom: 780 };
         let captured = RECT { left: 0, top: 100, right: 800, bottom: 780 };
         assert_eq!(inner_rect(&window, &captured), [200, 0, 800, 680]);
+    }
+
+    #[test]
+    fn extra_slot_should_capture_gates_on_glass_snapshot_tuck_and_visibility() {
+        assert!(extra_slot_should_capture(true, false, false, true));
+        assert!(!extra_slot_should_capture(false, false, false, true));
+        assert!(!extra_slot_should_capture(true, true, false, true));
+        assert!(!extra_slot_should_capture(true, false, true, true));
+        assert!(!extra_slot_should_capture(true, false, false, false));
+    }
+
+    #[test]
+    fn extra_tucked_and_drop_extra_update_slot_lifecycle() {
+        let label = "dock-test-lifecycle";
+        let slot = Arc::new(ExtraSlot {
+            hwnd: 0,
+            tucked: AtomicBool::new(false),
+            rect: Mutex::new(RECT { left: 0, top: 0, right: 100, bottom: 50 }),
+            frame: Mutex::new(FrameBuffer::empty()),
+            force: AtomicBool::new(false),
+        });
+        EXTRAS.lock().insert(label.to_string(), slot.clone());
+
+        assert!(!slot.tucked.load(Ordering::Acquire));
+        extra_tucked(label, true);
+        assert!(slot.tucked.load(Ordering::Acquire));
+        extra_tucked(label, false);
+        assert!(!slot.tucked.load(Ordering::Acquire));
+
+        drop_extra(label);
+        assert!(!EXTRAS.lock().contains_key(label));
+
+        // Missing label is a safe no-op.
+        extra_tucked("dock-test-missing", true);
+        drop_extra("dock-test-missing");
     }
 }
