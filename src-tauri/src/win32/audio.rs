@@ -30,7 +30,7 @@ use windows::Win32::Media::Audio::{
     IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
 use windows::core::{GUID, Interface, PCWSTR, PWSTR, implement};
 
 use super::apps_enum;
@@ -542,9 +542,7 @@ fn apply(enumerator: &IMMDeviceEnumerator, bound: &mut Option<Bound>, command: C
 }
 
 fn run(rx: Receiver<(Command, Option<Reply>)>) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    let _com = crate::win32::ComApartment::mta();
     let enumerator: IMMDeviceEnumerator = match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
         Ok(e) => e,
         Err(err) => {
@@ -644,9 +642,7 @@ mod tests {
     /// and mute state (no audible change) and reads back the same.
     #[test]
     fn wasapi_sessions_round_trip() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        let _com = crate::win32::ComApartment::mta();
         let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.expect("MMDeviceEnumerator");
         let Some(bound) = bind_default(&enumerator) else {
             eprintln!("no default audio output on this machine; skipping");
@@ -671,9 +667,7 @@ mod tests {
     /// current volume and mute state are written back as they are and read again.
     #[test]
     fn wasapi_endpoint_volume_round_trip() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        let _com = crate::win32::ComApartment::mta();
         let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.expect("MMDeviceEnumerator");
         let Some(bound) = bind_default(&enumerator) else {
             eprintln!("no default audio output on this machine; skipping");
