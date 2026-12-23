@@ -238,7 +238,7 @@ pub(crate) fn sync() {
             let Some(band) = desired.get(i) else {
                 let hwnd = REGISTERED[i].swap(0, Ordering::SeqCst);
                 if hwnd != 0 {
-                    icons.get_or_init(super::desktop_icons::snapshot);
+                    icons.get_or_init(super::desktop_icons::begin_preserve);
                     remove(hwnd);
                     changed = true;
                 }
@@ -263,7 +263,7 @@ pub(crate) fn sync() {
             if slot.applied == Some(rect) {
                 continue;
             }
-            icons.get_or_init(super::desktop_icons::snapshot);
+            icons.get_or_init(super::desktop_icons::begin_preserve);
             abd.rc = rect;
             unsafe {
                 SHAppBarMessage(ABM_SETPOS, &mut abd);
@@ -277,8 +277,8 @@ pub(crate) fn sync() {
     if changed {
         persist();
         // A smaller work area re-flows the desktop icons (« mes raccourcis se mélangent »): put them back.
-        if let Some(Some(icons)) = icons.into_inner() {
-            let _ = std::thread::Builder::new().name("lucent-icons-settle".into()).spawn(move || icons.settle(&[250, 800, 2000]));
+        if let Some(icons) = icons.into_inner() {
+            icons.settle_async(&[250, 800, 2000]);
         }
     }
 }

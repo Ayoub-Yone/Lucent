@@ -155,13 +155,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             apply_search_hotkey(hwnd, wparam.0 != 0);
             LRESULT(0)
         }
-        WM_QUERYENDSESSION => {
-            taskbar::restore();
-            dispatch(SentinelEvent::SessionEnding);
-            LRESULT(1)
-        }
+        WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
-            taskbar::restore();
+            if wparam.0 != 0 {
+                taskbar::restore_for_exit();
+                dispatch(SentinelEvent::SessionEnding);
+            }
             LRESULT(0)
         }
         WM_DEVICECHANGE if matches!(wparam.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) => {
