@@ -131,27 +131,46 @@ function AppCell({ name, iconKey, onClick, onContextMenu, active, testId }: { na
 
 /** One option at the bottom of the Start menu: icon, name and the liquid glass switch (or a chevron for
  *  links such as Ethernet / Windows settings). The whole row toggles; the switch mirrors it. */
-function OptionRow(props: { icon: LucideIcon; label: string; title: string; checked?: boolean | null; busy?: boolean; onClick: () => void; testId: string; onMore?: () => void; moreLabel?: string }) {
-  const { icon: Icon, label, title, checked, busy, onClick, testId, onMore, moreLabel } = props;
+function OptionRow(props: { icon: LucideIcon; label: string; title: string; checked?: boolean | null; active?: boolean; busy?: boolean; onClick: () => void; testId: string; onMore?: () => void; moreLabel?: string }) {
+  const { icon: Icon, label, title, checked, active, busy, onClick, testId, onMore, moreLabel } = props;
   const isSwitch = checked !== undefined;
   return (
     <div
       data-testid={testId}
       title={title}
-      className="lb-row flex min-w-0 items-center gap-2.5 py-1.5 ps-2.5 pe-2"
+      onClick={!isSwitch ? onClick : undefined}
+      className={`lb-row flex min-w-0 items-center gap-2.5 py-1.5 ps-2.5 pe-2 ${!isSwitch ? "cursor-pointer" : ""}`}
       style={{ borderRadius: INNER, background: "rgb(255 255 255 / 0.05)", boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.07)", opacity: busy ? 0.6 : 1 }}
     >
-      <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: checked ? "var(--lb-accent)" : "var(--lb-muted)" }} />
+      <Icon size={16} strokeWidth={STROKE} className="shrink-0" style={{ color: active || checked ? "var(--lb-accent)" : "var(--lb-muted)" }} />
       <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{label}</span>
       {onMore && (
-        <button data-testid={`${testId}-more`} className="lb-icon-btn lb-focus h-6 w-6 shrink-0" style={{ borderRadius: INNER - 4 }} aria-label={moreLabel} title={moreLabel} onClick={onMore}>
+        <button
+          data-testid={`${testId}-more`}
+          className="lb-icon-btn lb-focus h-6 w-6 shrink-0"
+          style={{ borderRadius: INNER - 4 }}
+          aria-label={moreLabel}
+          title={moreLabel}
+          onClick={(e) => {
+            e.stopPropagation();
+            onMore();
+          }}
+        >
           <Ellipsis size={15} strokeWidth={STROKE} />
         </button>
       )}
       {isSwitch ? (
         <LiquidGlassToggle size={20} label={label} onText="" offText="" checked={checked === true} disabled={busy || checked === null} onChange={onClick} />
       ) : (
-        <button className="lb-icon-btn lb-focus h-7 w-7 shrink-0" style={{ borderRadius: INNER - 3 }} aria-label={title} onClick={onClick}>
+        <button
+          className="lb-icon-btn lb-focus h-7 w-7 shrink-0"
+          style={{ borderRadius: INNER - 3 }}
+          aria-label={title}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClick();
+          }}
+        >
           <ChevronRight className="rtl-flip" size={15} strokeWidth={STROKE} />
         </button>
       )}
@@ -665,7 +684,7 @@ function SystemMenuBody({ onClose }: { onClose: () => void }) {
       {/* Options, each with the liquid glass switch (two columns, so the menu still fits above the dock). */}
       <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label={t("sysmenu.appearance")}>
         {ethernet ? (
-          <OptionRow testId="sysmenu-ethernet" icon={EthernetPort} label={t("sysmenu.ethernet")} title={`${t("sysmenu.ethernet")} · ${t("sysmenu.connected")}`} onClick={() => settingsPage("ms-settings:network-ethernet")} onMore={wifi === null ? undefined : () => setView("wifi")} moreLabel={t("net.networks")} />
+          <OptionRow testId="sysmenu-ethernet" icon={EthernetPort} label={t("sysmenu.ethernet")} title={`${t("sysmenu.ethernet")} · ${t("sysmenu.connected")}`} active={ethernet} onClick={() => settingsPage("ms-settings:network-ethernet")} onMore={wifi === null ? undefined : () => setView("wifi")} moreLabel={t("net.networks")} />
         ) : (
           <OptionRow testId="sysmenu-wifi" icon={wifi === false ? WifiOff : Wifi} label={t("sysmenu.wifi")} title={`${t("sysmenu.wifi")} · ${wifiStatus}`} checked={wifi} busy={busy === "wifi"} onClick={() => void toggle("wifi")} onMore={() => setView("wifi")} moreLabel={t("net.networks")} />
         )}
