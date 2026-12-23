@@ -32,9 +32,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, ASFW_ANY, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, HWND_MESSAGE, MSG, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CLIPBOARDUPDATE, WNDCLASSW,
+    AllowSetForegroundWindow, ASFW_ANY, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetForegroundWindow, GetMessageW, HWND_MESSAGE, MSG, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLIPBOARDUPDATE, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -342,9 +342,23 @@ fn run(ready: mpsc::Sender<Result<(), String>>) {
     }
 }
 
+fn should_ignore_update(seq: &AtomicU32, current: u32) -> bool {
+    current == seq.load(Ordering::SeqCst)
+}
+
+fn record_own_sequence_with(seq: &AtomicU32, read_seq: impl FnOnce() -> u32) -> u32 {
+    let n = read_seq();
+    seq.store(n, Ordering::SeqCst);
+    n
+}
+
+fn record_own_sequence() {
+    record_own_sequence_with(&OWN_SEQ, || unsafe { GetClipboardSequenceNumber() });
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_CLIPBOARDUPDATE {
-        if unsafe { GetClipboardSequenceNumber() } != OWN_SEQ.load(Ordering::SeqCst) {
+        if !should_ignore_update(&OWN_SEQ, unsafe { GetClipboardSequenceNumber() }) {
             capture(hwnd);
         }
         return LRESULT(0);
@@ -560,9 +574,59 @@ fn write_clipboard(content: &Content) -> Result<(), String> {
             let _ = set_data(format_id(w!("PNG")), png);
         }
     }
+    record_own_sequence();
     drop(guard);
-    OWN_SEQ.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
     Ok(())
+}
+
+/// Temporary message-only owner window for `copy_files` when the clipboard listener has not started.
+struct TempClipboardOwner(HWND);
+
+impl TempClipboardOwner {
+    fn new() -> Option<Self> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("lucent clipboard owner"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .ok()?;
+        (!hwnd.is_invalid()).then_some(Self(hwnd))
+    }
+
+    fn hwnd(&self) -> HWND {
+        self.0
+    }
+}
+
+impl Drop for TempClipboardOwner {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+}
+
+fn resolve_clipboard_owner(listener_raw: isize) -> Result<(HWND, Option<TempClipboardOwner>), String> {
+    let listener = HWND(listener_raw as *mut core::ffi::c_void);
+    if !listener.is_invalid() {
+        return Ok((listener, None));
+    }
+    let temp = TempClipboardOwner::new().ok_or_else(|| "could not create temporary clipboard window".to_string())?;
+    let hwnd = temp.hwnd();
+    Ok((hwnd, Some(temp)))
 }
 
 /// DROPFILES header (pFiles = 20, pt = 0,0, fNC = 0, fWide = 1) + double-NUL-terminated UTF-16 paths.
@@ -581,12 +645,12 @@ pub fn hdrop_bytes(paths: &[String]) -> Vec<u8> {
 /// File shelf « Copier »: the files as CF_HDROP, so Explorer or any app pastes them (Ctrl+V).
 pub fn copy_files(paths: &[String]) -> Result<(), String> {
     const CF_HDROP: u32 = 15;
-    let owner = HWND(LISTENER.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let (owner, _temp_owner) = resolve_clipboard_owner(LISTENER.load(Ordering::SeqCst))?;
     let guard = open_clipboard(owner)?;
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
     set_data(CF_HDROP, &hdrop_bytes(paths))?;
+    record_own_sequence();
     drop(guard);
-    OWN_SEQ.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
     Ok(())
 }
 
@@ -666,5 +730,76 @@ mod tests {
     fn preview_is_bounded_by_characters_not_bytes() {
         let long = "é".repeat(PREVIEW_CHARS + 50);
         assert_eq!(preview(&long).chars().count(), PREVIEW_CHARS);
+    }
+
+    #[test]
+    fn hdrop_bytes_encodes_dropfiles_header_and_utf16_paths() {
+        let paths = vec![r"C:\Temp\a.txt".to_string(), r"D:\b café.png".to_string()];
+        let bytes = hdrop_bytes(&paths);
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
+        assert_eq!(&bytes[4..16], &[0u8; 12]);
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
+
+        let units: Vec<u16> = bytes[20..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let mut expected: Vec<u16> = Vec::new();
+        for p in &paths {
+            expected.extend(p.encode_utf16());
+            expected.push(0);
+        }
+        expected.push(0);
+        assert_eq!(units, expected);
+    }
+
+    #[test]
+    fn temp_clipboard_owner_creates_and_destroys_message_window() {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
+        let owner = TempClipboardOwner::new().expect("temporary message window created");
+        let hwnd = owner.hwnd();
+        assert!(!hwnd.is_invalid());
+        assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
+        drop(owner);
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+
+        let (resolved, temp) = resolve_clipboard_owner(0).expect("resolves temp owner when listener is 0");
+        assert!(!resolved.is_invalid());
+        assert!(temp.is_some());
+        assert!(unsafe { IsWindow(Some(resolved)) }.as_bool());
+        drop(temp);
+        assert!(!unsafe { IsWindow(Some(resolved)) }.as_bool());
+
+        let (existing, temp) = resolve_clipboard_owner(1234).expect("uses existing listener when non-zero");
+        assert_eq!(existing.0 as isize, 1234);
+        assert!(temp.is_none());
+    }
+
+    #[test]
+    fn own_sequence_is_recorded_before_clipboard_close_notification() {
+        struct CloseNotifier<'a> {
+            seq: &'a AtomicU32,
+            current_seq: u32,
+            ignored_on_close: &'a mut bool,
+        }
+        impl Drop for CloseNotifier<'_> {
+            fn drop(&mut self) {
+                *self.ignored_on_close = should_ignore_update(self.seq, self.current_seq);
+            }
+        }
+
+        let seq = AtomicU32::new(10);
+        let mut ignored_on_close = false;
+        let guard = CloseNotifier { seq: &seq, current_seq: 11, ignored_on_close: &mut ignored_on_close };
+        assert_eq!(record_own_sequence_with(&seq, || 11), 11);
+        drop(guard);
+        assert!(ignored_on_close);
+        assert!(!should_ignore_update(&seq, 12));
+    }
+
+    #[test]
+    #[ignore = "writes the system clipboard"]
+    fn copy_files_succeeds_without_running_listener() {
+        assert_eq!(LISTENER.load(Ordering::SeqCst), 0);
+        copy_files(&[r"C:\Windows\notepad.exe".to_string()]).expect("copy_files succeeds without listener");
+        assert_eq!(OWN_SEQ.load(Ordering::SeqCst), unsafe { GetClipboardSequenceNumber() });
     }
 }
