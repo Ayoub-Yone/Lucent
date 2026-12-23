@@ -39,7 +39,7 @@ use super::apps_enum;
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY =
     PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
 
-/// Event context stamped on lucent's own changes (purely informational).
+/// Event context stamped on lucent's own changes so `VolumeCallback` ignores self-echoes.
 const LUCENT_CONTEXT: GUID = GUID::from_u128(0x4c554d41_4241_5200_0000_766f6c756d65);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -187,16 +187,15 @@ pub fn latest() -> AudioState {
 }
 
 fn publish(state: AudioState) {
-    let changed = {
+    {
         let mut latest = LATEST.lock();
-        let changed = *latest != state;
-        *latest = state.clone();
-        changed
-    };
-    if changed {
-        if let Some(app) = APP.get() {
-            let _ = app.emit("audio:state", &state);
+        if *latest == state {
+            return;
         }
+        *latest = state.clone();
+    }
+    if let Some(app) = APP.get() {
+        let _ = app.emit("audio:state", &state);
     }
 }
 
@@ -253,13 +252,21 @@ pub fn set_app_mute(pid: u32, muted: bool) -> Result<Vec<AppAudio>, String> {
 // ---------------------------------------------------------------------------------------------
 
 #[implement(IAudioEndpointVolumeCallback)]
-struct VolumeCallback;
+struct VolumeCallback {
+    device_id: String,
+}
 
 impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
     fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
         // Runs on a Core Audio thread: only copy the numbers and publish.
         if let Some(data) = unsafe { data.as_ref() } {
+            if data.guidEventContext == LUCENT_CONTEXT {
+                return Ok(());
+            }
             let mut state = latest();
+            if state.device_id != self.device_id {
+                return Ok(());
+            }
             state.volume = scalar_to_percent(data.fMasterVolume);
             state.muted = data.bMuted.as_bool();
             publish(state);
@@ -404,9 +411,10 @@ fn bind_default(enumerator: &IMMDeviceEnumerator) -> Option<Bound> {
     unsafe {
         let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
         let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
-        let callback: IAudioEndpointVolumeCallback = VolumeCallback.into();
+        let device_id = device_id(&device);
+        let callback: IAudioEndpointVolumeCallback = VolumeCallback { device_id: device_id.clone() }.into();
         endpoint.RegisterControlChangeNotify(&callback).ok()?;
-        Some(Bound { endpoint, callback, device_id: device_id(&device), device_name: device_name(&device), device })
+        Some(Bound { endpoint, callback, device_id, device_name: device_name(&device), device })
     }
 }
 
@@ -572,8 +580,21 @@ fn run(rx: Receiver<(Command, Option<Reply>)>) {
             apply_session_command(bound.as_ref(), command);
             continue;
         }
+        let rebind = matches!(command, Command::Rebind | Command::SetDefault(_));
         let result = apply(&enumerator, &mut bound, command);
-        let state = read_state(&enumerator, bound.as_ref());
+        // Only endpoint notifications and default-device switches change the device list.
+        let state = if rebind {
+            read_state(&enumerator, bound.as_ref())
+        } else if let Some(b) = &bound {
+            let mut state = latest();
+            unsafe {
+                state.volume = b.endpoint.GetMasterVolumeLevelScalar().map(scalar_to_percent).unwrap_or(state.volume);
+                state.muted = b.endpoint.GetMute().map(|m| m.as_bool()).unwrap_or(state.muted);
+            }
+            state
+        } else {
+            AudioState::unavailable()
+        };
         publish(state.clone());
         if let Some(reply) = reply {
             let _ = reply.send(result.map(|_| state));
@@ -597,6 +618,29 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_endpoint_notifications_do_not_replace_the_new_device() {
+        let callback: IAudioEndpointVolumeCallback = VolumeCallback { device_id: "old".into() }.into();
+        let before = latest();
+        let mut data = AUDIO_VOLUME_NOTIFICATION_DATA { fMasterVolume: 0.73, ..Default::default() };
+        unsafe { callback.OnNotify(&mut data).unwrap() };
+        assert_eq!(latest(), before);
+    }
+
+    #[test]
+    fn lucent_context_notifications_are_ignored() {
+        let before = latest();
+        let callback: IAudioEndpointVolumeCallback = VolumeCallback { device_id: before.device_id.clone() }.into();
+        let mut data = AUDIO_VOLUME_NOTIFICATION_DATA {
+            guidEventContext: LUCENT_CONTEXT,
+            fMasterVolume: if before.volume >= 50 { 0.1 } else { 0.9 },
+            bMuted: (!before.muted).into(),
+            ..Default::default()
+        };
+        unsafe { callback.OnNotify(&mut data).unwrap() };
+        assert_eq!(latest(), before);
+    }
 
     #[test]
     fn percent_conversion_matches_the_windows_flyout() {
