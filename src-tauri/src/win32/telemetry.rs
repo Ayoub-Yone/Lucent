@@ -470,6 +470,10 @@ pub fn set_dock_hidden(hidden: bool) {
     }
 }
 
+fn should_park() -> bool {
+    DEMAND.lock().is_empty()
+}
+
 pub fn start(app: AppHandle) {
     std::thread::Builder::new()
         .name("lucent-telemetry".into())
@@ -484,9 +488,15 @@ pub fn start(app: AppHandle) {
             let mut connection: (&'static str, Option<String>) = ("disconnected", None);
             let mut disk_cache = (0.0, 0.0);
             let mut pdh: Option<Pdh> = None;
-            let gpu = gpu_adapter();
+            let gpu = once_cell::unsync::Lazy::new(gpu_adapter);
             let mut tick: u64 = 0;
             loop {
+                // No tile shows telemetry: release PDH and sleep until one does (`set_demand` unparks).
+                while should_park() {
+                    pdh = None;
+                    tick = 0;
+                    std::thread::park();
+                }
                 // Wildcard counters list the instances alive when added: rebuild now and then so
                 // GPU engines of apps started later are counted.
                 if tick % 60 == 0 {
@@ -533,10 +543,6 @@ pub fn start(app: AppHandle) {
                 tick += 1;
                 let hidden = DOCK_HIDDEN.load(std::sync::atomic::Ordering::SeqCst);
                 std::thread::park_timeout(if hidden { HIDDEN_EVERY } else if super::os::eco() { ECO_EVERY } else { VISIBLE_EVERY });
-                // No tile shows telemetry: sleep until one does (`set_demand` unparks).
-                while DEMAND.lock().is_empty() {
-                    std::thread::park();
-                }
             }
         })
         .expect("spawn telemetry thread");
@@ -928,5 +934,64 @@ mod network_tests {
         println!("network: {kind} {name:?}");
         assert!(matches!(kind, "ethernet" | "wifi" | "disconnected"));
         assert_eq!(kind == "disconnected", name.is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn set_demand_tracks_unique_keys_and_parks_when_empty() {
+        let _guard = TEST_LOCK.lock();
+        DEMAND.lock().clear();
+        assert!(should_park());
+
+        set_demand("dock", true);
+        set_demand("dock", true);
+        set_demand("dock-1", true);
+        assert_eq!(DEMAND.lock().as_slice(), ["dock", "dock-1"]);
+        assert!(!should_park());
+
+        set_demand("dock", false);
+        assert_eq!(DEMAND.lock().as_slice(), ["dock-1"]);
+        assert!(!should_park());
+
+        set_demand("dock-1", false);
+        assert!(DEMAND.lock().is_empty());
+        assert!(should_park());
+    }
+
+    #[test]
+    fn lazy_gpu_adapter_is_deferred_while_parked() {
+        let _guard = TEST_LOCK.lock();
+        DEMAND.lock().clear();
+
+        let built = std::cell::Cell::new(0usize);
+        let gpu = once_cell::unsync::Lazy::new(|| {
+            built.set(built.get() + 1);
+            Some(("Mock GPU".to_string(), 8.0 * GIB))
+        });
+
+        // Mirrors the top-of-loop park guard in `start`: while `should_park()` is true,
+        // the sample body and `gpu` deref are never reached.
+        if !should_park() {
+            let _ = gpu.as_ref().map(|g| g.1 / GIB);
+        }
+        assert_eq!(built.get(), 0);
+
+        set_demand("dock", true);
+        if !should_park() {
+            assert_eq!(gpu.as_ref().map(|g| g.1 / GIB), Some(8.0));
+        }
+        // Subsequent ticks reuse the memoized adapter without re-running the builder.
+        if !should_park() {
+            assert_eq!(gpu.as_ref().map(|g| g.1 / GIB), Some(8.0));
+        }
+        set_demand("dock", false);
+        assert_eq!(built.get(), 1);
+        assert!(should_park());
     }
 }
