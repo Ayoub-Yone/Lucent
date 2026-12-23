@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { subscribeWithReady } from "./hubSync";
 import type {
   UsbDrive,
   AccountStatus,
@@ -305,17 +306,12 @@ export function broadcast<K extends keyof AppEvents>(event: K, payload: AppEvent
 }
 
 /** Subscribe inside a React effect: returns a cleanup that handles the async unlisten. */
-export function subscribe<K extends keyof AppEvents>(event: K, handler: (payload: AppEvents[K]) => void): () => void {
-  let disposed = false;
-  let unlisten: UnlistenFn | null = null;
-  void on(event, handler).then((fn) => {
-    if (disposed) fn();
-    else unlisten = fn;
-  });
-  return () => {
-    disposed = true;
-    if (unlisten) unlisten();
-  };
+export function subscribe<K extends keyof AppEvents>(
+  event: K,
+  handler: (payload: AppEvents[K]) => void,
+  ready?: () => void,
+): () => void {
+  return subscribeWithReady((cb) => on(event, cb), handler, ready);
 }
 
 export function errorMessage(err: unknown): string {
