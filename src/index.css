@@ -372,6 +372,7 @@ html[data-window="settings"][data-closing="true"] #root > * {
   animation: lb-sweep 60s steps(1800) infinite;
 }
 @keyframes lb-sweep {
+  from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 /* « Mode économie »: the second hand ticks once a second instead of sweeping at the display rate. */
