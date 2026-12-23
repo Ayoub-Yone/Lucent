@@ -25,6 +25,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
 };
 use windows::Storage::Streams::{DataReader, InputStreamOptions};
@@ -111,6 +112,25 @@ pub struct MediaState {
     pub position_ms: i64,
     pub position_at: i64,
     pub can_seek: bool,
+}
+
+impl MediaState {
+    fn changed(&self, previous: &Self) -> bool {
+        // The seek bar extrapolates playback between timeline updates. Still report seeks.
+        let elapsed = if self.status == "Playing" {
+            self.position_at.saturating_sub(previous.position_at).max(0)
+        } else {
+            0
+        };
+        let expected = previous.position_ms.saturating_add(elapsed).min(self.duration_ms);
+        if self.position_ms.abs_diff(expected) > if self.status == "Playing" { 1200 } else { 0 } {
+            return true;
+        }
+        let mut comparable = previous.clone();
+        comparable.position_ms = self.position_ms;
+        comparable.position_at = self.position_at;
+        self != &comparable
+    }
 }
 
 struct Request {
@@ -272,7 +292,7 @@ fn observe(session: &GlobalSystemMediaTransportControlsSession) -> Observed {
 
 /// Every session plus the index of the one to present.
 fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) -> Option<(GlobalSystemMediaTransportControlsSession, String)> {
-    let current = manager.GetCurrentSession().ok().map(|s| session_aumid(&s));
+    let current = manager.GetCurrentSession().ok();
     let mut sessions: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
     if let Ok(list) = manager.GetSessions() {
         let count = list.Size().unwrap_or(0);
@@ -283,14 +303,18 @@ fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) ->
         }
     }
     // GetSessions can momentarily lag behind GetCurrentSession; never lose the current one.
-    if sessions.is_empty() {
-        sessions.extend(manager.GetCurrentSession().ok());
+    let current_id = current.as_ref().map(session_aumid);
+    if let Some(s) = &current {
+        if !sessions.iter().any(|other| other == s || Some(session_aumid(other)) == current_id) {
+            sessions.push(s.clone());
+        }
     }
+    let exact = current.as_ref().is_some_and(|s| sessions.contains(s));
     let candidates: Vec<Candidate> = sessions
         .iter()
         .map(|s| {
             let aumid = session_aumid(s);
-            let is_current = current.as_deref() == Some(aumid.as_str());
+            let is_current = if exact { current.as_ref() == Some(s) } else { current_id.as_deref() == Some(&aumid) };
             Candidate { status: session_status(s), is_current, aumid }
         })
         .collect();
@@ -299,8 +323,7 @@ fn choose_session(manager: &GlobalSystemMediaTransportControlsSessionManager) ->
     Some((sessions.swap_remove(index), aumid))
 }
 
-fn read_thumbnail(session: &GlobalSystemMediaTransportControlsSession) -> Option<String> {
-    let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+fn read_thumbnail(props: &MediaProperties) -> Option<String> {
     let reference = props.Thumbnail().ok()?;
     let stream = reference.OpenReadAsync().ok()?.join().ok()?;
     let content_type = stream.ContentType().map(|c| c.to_string()).unwrap_or_default();
@@ -310,28 +333,27 @@ fn read_thumbnail(session: &GlobalSystemMediaTransportControlsSession) -> Option
     }
     let input = stream.GetInputStreamAt(0).ok()?;
     let reader = DataReader::CreateDataReader(&input).ok()?;
+    // DataReader can short-read even a sized stream. Never cache an incomplete image.
     let mut bytes = Vec::new();
-    if size > 0 {
-        reader.SetInputStreamOptions(InputStreamOptions::ReadAhead).ok()?;
-        let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()?;
-        bytes.resize(loaded as usize, 0);
-        reader.ReadBytes(&mut bytes).ok()?;
-    } else {
-        // Some players publish their cover as a stream of unknown length (Size() = 0), which used to be dropped: the
-        // likely reason Dotify's art showed in Windows' controls but not here (#22). Read it in chunks until it ends.
-        reader.SetInputStreamOptions(InputStreamOptions::Partial).ok()?;
-        loop {
-            let n = reader.LoadAsync(64 * 1024).ok()?.join().ok()? as usize;
-            if n == 0 {
-                break;
-            }
-            let start = bytes.len();
-            bytes.resize(start + n, 0);
-            reader.ReadBytes(&mut bytes[start..]).ok()?;
-            if bytes.len() > MAX_COVER_BYTES {
+    reader.SetInputStreamOptions(InputStreamOptions::Partial).ok()?;
+    loop {
+        let remaining = (if size == 0 { MAX_COVER_BYTES + 1 } else { size as usize }) - bytes.len();
+        if remaining == 0 {
+            break;
+        }
+        let n = reader.LoadAsync(remaining.min(64 * 1024) as u32).ok()?.join().ok()? as usize;
+        if n == 0 {
+            if size != 0 {
                 return None;
             }
+            break;
         }
+        let start = bytes.len();
+        if start + n > MAX_COVER_BYTES {
+            return None;
+        }
+        bytes.resize(start + n, 0);
+        reader.ReadBytes(&mut bytes[start..]).ok()?;
     }
     if bytes.is_empty() {
         return None;
@@ -363,8 +385,9 @@ struct Cover {
     source: String,
     key: String,
     data: Option<String>,
-    /// Re-read until this instant even when `data` is set (title often precedes the cover).
+    /// Retry missing or outgoing art quickly during a track change.
     refresh_until: Instant,
+    retry_at: Instant,
     /// Previous track's cover, shown until the new one arrives or the hold expires.
     carried: Option<(String, Instant)>,
 }
@@ -406,7 +429,7 @@ impl Poller {
         self.windowed.clone().unwrap_or_default()
     }
 
-    fn cover_for(&mut self, session: &GlobalSystemMediaTransportControlsSession, state: &MediaState) -> Option<String> {
+    fn cover_for(&mut self, props: Option<&MediaProperties>, state: &MediaState) -> Option<String> {
         let now = Instant::now();
         let key = format!("{}|{}|{}|{}", state.source_app, state.title, state.artist, state.album);
         let same_track = self.cover.as_ref().is_some_and(|c| c.key == key);
@@ -417,11 +440,19 @@ impl Poller {
                 .filter(|p| state.is_liner && p.source == state.source_app)
                 .and_then(|p| p.data.or(p.carried.filter(|(_, until)| *until > now).map(|(data, _)| data)))
                 .map(|data| (data, now + CROSSFADE_HOLD));
-            self.cover = Some(Cover { source: state.source_app.clone(), key, data: None, refresh_until: now + COVER_REFRESH, carried });
+            self.cover = Some(Cover {
+                source: state.source_app.clone(),
+                key,
+                data: None,
+                refresh_until: now + COVER_REFRESH,
+                retry_at: now,
+                carried,
+            });
         }
         let cover = self.cover.as_mut()?;
-        if cover.data.is_none() || now < cover.refresh_until {
-            if let Some(fresh) = read_thumbnail(session) {
+        if cover.data.is_none() && now >= cover.retry_at {
+            cover.retry_at = now + Duration::from_secs(if now < cover.refresh_until { 1 } else { 3 });
+            if let Some(fresh) = props.and_then(read_thumbnail) {
                 // A cover identical to the carried one is the outgoing track's: not "arrived" yet.
                 let stale = cover.carried.as_ref().is_some_and(|(old, _)| *old == fresh) && now < cover.refresh_until;
                 if !stale {
@@ -441,8 +472,15 @@ impl Poller {
         self.idle_polls = 0;
         self.windowed = None;
 
-        let mut state = MediaState { available: true, is_liner: liner::is_liner_aumid(&aumid), source_app: aumid, ..Default::default() };
-        if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
+        let mut state = MediaState {
+            available: true,
+            status: Status::Unknown.name().into(),
+            is_liner: liner::is_liner_aumid(&aumid),
+            source_app: aumid,
+            ..Default::default()
+        };
+        let props = session.TryGetMediaPropertiesAsync().and_then(|op| op.join()).ok();
+        if let Some(props) = &props {
             state.title = props.Title().map(|s| s.to_string()).unwrap_or_default();
             state.artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
             state.album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
@@ -494,7 +532,7 @@ impl Poller {
             }
         }
 
-        state.thumbnail = self.cover_for(&session, &state);
+        state.thumbnail = self.cover_for(props.as_ref(), &state);
         state
     }
 }
@@ -605,10 +643,10 @@ fn run(app: AppHandle, rx: Receiver<Request>) {
             Some(m) => poller.snapshot(m),
             None => MediaState::default(),
         };
-        if last_sent.as_ref() != Some(&state) {
-            if let Some(latest) = LATEST.get() {
-                *latest.lock() = state.clone();
-            }
+        if let Some(latest) = LATEST.get() {
+            *latest.lock() = state.clone();
+        }
+        if last_sent.as_ref().is_none_or(|prev| state.changed(prev)) {
             let mut state = state;
             // An unchanged cover (a data URL, often 50-300 KB) stays out of the event: every timeline or play / pause
             // update re-sent it to each webview, which parsed it on its main thread. `coverKept`: keep the one you have.
@@ -632,7 +670,9 @@ struct MediaEvent<'a> {
 
 pub fn start(app: AppHandle) {
     let (tx, rx) = mpsc::channel::<Request>();
-    let _ = SENDER.set(parking_lot::Mutex::new(tx));
+    if SENDER.set(parking_lot::Mutex::new(tx)).is_err() {
+        return;
+    }
     let _ = LATEST.set(parking_lot::Mutex::new(MediaState::default()));
     std::thread::Builder::new()
         .name("lucent-media".into())
@@ -643,6 +683,29 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_properties_keep_art_only_for_the_same_track() {
+        let mut poller = Poller::default();
+        let mut state = MediaState { title: "One".into(), ..Default::default() };
+        assert!(poller.cover_for(None, &state).is_none());
+        poller.cover.as_mut().unwrap().data = Some("png".into());
+        assert_eq!(poller.cover_for(None, &state).as_deref(), Some("png"));
+        state.title = "Two".into();
+        assert!(poller.cover_for(None, &state).is_none());
+    }
+
+    #[test]
+    fn timeline_drift_skips_events_but_seeks_and_pauses_emit() {
+        let a = MediaState { status: "Playing".into(), position_at: 1000, duration_ms: 60000, ..Default::default() };
+        let mut b = MediaState { position_at: 9000, position_ms: 8030, ..a.clone() };
+        assert!(!b.changed(&a));
+        b.position_ms = 19000;
+        assert!(b.changed(&a));
+        b.status = "Paused".into();
+        b.position_ms = 0;
+        assert!(b.changed(&a));
+    }
 
     #[test]
     fn cover_type_comes_from_its_bytes() {
