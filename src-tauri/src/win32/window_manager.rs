@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use once_cell::sync::Lazy;
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW,
@@ -167,13 +167,30 @@ fn pick_monitor(app: &AppHandle, preferred: Option<&str>) -> Option<Monitor> {
     app.primary_monitor().ok().flatten().or_else(|| monitors.into_iter().next())
 }
 
+fn dock_rect_for(settings: &crate::storage::settings::Settings, monitor: &Monitor) -> MonitorRect {
+    let scale = monitor.scale_factor();
+    let work = monitor.work_area();
+    let mon_pos = monitor.position();
+    let mon_size = monitor.size();
+    let edge = DockEdge::parse(&settings.position);
+    let dock_h = settings.dock_height();
+    let margin = settings.edge_offset();
+    let monitor_rect = MonitorRect { x: mon_pos.x, y: mon_pos.y, width: mon_size.width, height: mon_size.height };
+    full_span(dock_geometry(monitor_rect, work.size.width, scale, dock_h, margin, edge), monitor_rect, settings.full_bar())
+}
+
+fn expected_dock_rect(app: &AppHandle) -> Option<MonitorRect> {
+    let settings = app.state::<AppState>().settings.read().clone();
+    let monitor = pick_monitor(app, settings.monitor.as_deref())?;
+    Some(dock_rect_for(&settings, &monitor))
+}
+
 /// Position dock + toast windows for the current settings. Returns the layout sent to webviews.
 pub fn layout_windows(app: &AppHandle) -> Option<DockLayout> {
     let state = app.state::<AppState>();
     let settings = state.settings.read().clone();
     let monitor = pick_monitor(app, settings.monitor.as_deref())?;
     let scale = monitor.scale_factor();
-    let work = monitor.work_area();
     let mon_pos = monitor.position();
     let mon_size = monitor.size();
     let edge = DockEdge::parse(&settings.position);
@@ -183,7 +200,7 @@ pub fn layout_windows(app: &AppHandle) -> Option<DockLayout> {
     let monitor_rect = MonitorRect { x: mon_pos.x, y: mon_pos.y, width: mon_size.width, height: mon_size.height };
 
     if let Some(dock) = app.get_webview_window("dock") {
-        place(&dock, full_span(dock_geometry(monitor_rect, work.size.width, scale, dock_h, margin, edge), monitor_rect, settings.full_bar()));
+        place(&dock, dock_rect_for(&settings, &monitor));
     }
 
     let mut bands = vec![appbar::Band::new(monitor_rect, edge, reserved_thickness(dock_h, margin, edge), scale)];
@@ -299,18 +316,41 @@ fn same_place(current: MonitorRect, target: MonitorRect) -> bool {
         && close(current.height.into(), target.height.into())
 }
 
-/// Move / resize an overlay, unless it already sits there (`LAYOUT_DEADBAND`).
+/// Pure helper: has the actual window `RECT` drifted from `expected` by at least `LAYOUT_DEADBAND`?
+pub fn rect_drifted(actual: RECT, expected: MonitorRect) -> bool {
+    let actual_rect = MonitorRect {
+        x: actual.left,
+        y: actual.top,
+        width: (actual.right - actual.left).max(0) as u32,
+        height: (actual.bottom - actual.top).max(0) as u32,
+    };
+    !same_place(actual_rect, expected)
+}
+
+/// Move / resize an overlay on the main thread via raw Win32 `SetWindowPos`, unless it already sits
+/// there (`LAYOUT_DEADBAND`). Calling `SetWindowPos` twice immediately overrides any mixed-DPI
+/// `WM_DPICHANGED` rescale applied on monitor transition, and invalidates cached `HIT_REGIONS`
+/// `shape` so `SetWindowRgn` re-applies cleanly for the new dimensions.
 fn place(window: &WebviewWindow, g: MonitorRect) {
-    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
-        if same_place(MonitorRect { x: pos.x, y: pos.y, width: size.width, height: size.height }, g) {
-            return;
+    let w = window.clone();
+    let app = window.app_handle().clone();
+    let _ = app.run_on_main_thread(move || {
+        let Ok(raw) = w.hwnd() else { return };
+        let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
+        if let Some(cur) = hwnd_rect(raw.0 as isize) {
+            if !rect_drifted(cur, g) {
+                return;
+            }
         }
-    }
-    // Move first: landing on a monitor with another scale makes tao rescale the window (WM_DPICHANGED), so a size
-    // set before the move came out 1.25x / 0.8x on mixed-DPI setups. The second move corrects the suggested rect.
-    let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
-    let _ = window.set_size(PhysicalSize::new(g.width, g.height));
-    let _ = window.set_position(PhysicalPosition::new(g.x, g.y));
+        unsafe {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, None, g.x, g.y, g.width as i32, g.height as i32, flags);
+            let _ = SetWindowPos(hwnd, None, g.x, g.y, g.width as i32, g.height as i32, flags);
+        }
+        if let Some(entry) = HIT_REGIONS.lock().get_mut(w.label()) {
+            entry.shape = None;
+        }
+    });
 }
 
 /// A left / right dock is this much thicker than the horizontal bar (`SIDE_SCALE` in DockContainer.tsx).
@@ -1227,11 +1267,21 @@ fn fullscreen_in_front(dock_hwnd: HWND) -> bool {
 
 /// Foreground-change wake-up for the watcher (fed by the sentinel's EVENT_SYSTEM_FOREGROUND hook).
 static FG_WAKE: Lazy<(Mutex<bool>, Condvar)> = Lazy::new(|| (Mutex::new(false), Condvar::new()));
+/// Display-change signal set by `sentinel::wnd_proc` on `WM_DISPLAYCHANGE`.
+static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Called from the WinEvent hook: re-evaluate fullscreen immediately instead of on the next tick.
 pub fn notify_foreground_changed() {
     let (lock, cvar) = &*FG_WAKE;
     *lock.lock() = true;
+    cvar.notify_one();
+}
+
+/// Called from the sentinel window proc on `WM_DISPLAYCHANGE` (non-blocking leaf wake).
+pub fn notify_display_change() {
+    DISPLAY_CHANGED.store(true, Ordering::SeqCst);
+    let (lock, cvar) = &*FG_WAKE;
+    let _guard = lock.lock();
     cvar.notify_one();
 }
 
@@ -1243,6 +1293,54 @@ fn wait_foreground_change(timeout: Duration) -> bool {
         let _ = cvar.wait_for(&mut pending, timeout);
     }
     std::mem::replace(&mut *pending, false)
+}
+
+/// Wait up to `timeout` for either a foreground change or a display change. Returns true when a
+/// foreground change arrived.
+fn wait_watcher_wake(timeout: Duration) -> bool {
+    let (lock, cvar) = &*FG_WAKE;
+    let mut pending = lock.lock();
+    if !*pending && !DISPLAY_CHANGED.load(Ordering::SeqCst) {
+        let _ = cvar.wait_for(&mut pending, timeout);
+    }
+    std::mem::replace(&mut *pending, false)
+}
+
+/// Canonical monitor topology entry: `(name, x, y, width, height, scale_milli)`.
+pub type MonitorSnapshotEntry = (Option<String>, i32, i32, u32, u32, u64);
+
+/// Pure helper: sorted snapshot of all monitors' `(name, x, y, width, height, scale_milli)`.
+pub fn monitor_topology_snapshot<I>(monitors: I) -> Vec<MonitorSnapshotEntry>
+where
+    I: IntoIterator<Item = MonitorSnapshotEntry>,
+{
+    let mut snap: Vec<MonitorSnapshotEntry> = monitors.into_iter().collect();
+    snap.sort();
+    snap
+}
+
+/// Pure helper: did the monitor topology change between `prev` and `curr`?
+/// Ignores the initial baseline (`prev.is_none()`) and empty transient lists.
+pub fn topology_changed(prev: Option<&[MonitorSnapshotEntry]>, curr: &[MonitorSnapshotEntry]) -> bool {
+    let Some(prev) = prev else { return false };
+    if curr.is_empty() {
+        return false;
+    }
+    prev != curr
+}
+
+fn app_topology_snapshot(app: &AppHandle) -> Vec<MonitorSnapshotEntry> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    monitor_topology_snapshot(monitors.into_iter().map(|m| {
+        (
+            m.name().cloned(),
+            m.position().x,
+            m.position().y,
+            m.size().width,
+            m.size().height,
+            (m.scale_factor() * 1000.0).round() as u64,
+        )
+    }))
 }
 
 /// Fallback poll when no foreground event arrives (exclusive-fullscreen transitions do not
@@ -1645,7 +1743,7 @@ pub fn start_fullscreen_watch(app: AppHandle) {
         .name("lucent-fullscreen".into())
         .spawn(move || {
             let mut hidden = false;
-            let mut last_monitor: Option<(i32, i32, u32, u32, u64)> = None;
+            let mut last_topology: Option<Vec<MonitorSnapshotEntry>> = None;
             let mut cached_hwnd: isize = 0;
             let mut last_housekeeping = Instant::now() - HOUSEKEEPING_EVERY;
             let mut last_broadcast = Instant::now();
@@ -1660,11 +1758,11 @@ pub fn start_fullscreen_watch(app: AppHandle) {
             let mut extra_hidden: HashMap<String, bool> = HashMap::new();
             let mut extra_auto: HashMap<String, AutoHide> = HashMap::new();
             let mut stale: HashMap<String, StaleHold> = HashMap::new();
-            let mut last_monitor_count = 0usize;
             let mut dwm = super::compositor::RestartWatch::default();
             loop {
                 let auto_on = app.state::<AppState>().settings.read().auto_hide_dock;
-                let foreground_changed = wait_foreground_change(if auto_on { auto_poll.min(FULLSCREEN_POLL) } else { FULLSCREEN_POLL });
+                let foreground_changed = wait_watcher_wake(if auto_on { auto_poll.min(FULLSCREEN_POLL) } else { FULLSCREEN_POLL });
+                let display_changed = DISPLAY_CHANGED.swap(false, Ordering::SeqCst);
 
                 let Some(dock) = app.get_webview_window("dock") else { continue };
                 if cached_hwnd == 0 {
@@ -1675,7 +1773,8 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                 }
                 let dock_hwnd = HWND(cached_hwnd as *mut core::ffi::c_void);
 
-                if last_housekeeping.elapsed() >= HOUSEKEEPING_EVERY {
+                let do_housekeeping = last_housekeeping.elapsed() >= HOUSEKEEPING_EVERY;
+                if do_housekeeping {
                     last_housekeeping = Instant::now();
                     // A new dwm.exe forgot every window's transparency: the dock became a black band.
                     if dwm.step(super::compositor::compositor_window()) {
@@ -1683,25 +1782,21 @@ pub fn start_fullscreen_watch(app: AppHandle) {
                     }
                     taskbar::enforce_hidden();
                     graphics::dxgi_capture::verify_affinity();
-                    // A screen plugged in or out: add / drop its extra dock.
-                    let count = app.available_monitors().map(|m| m.len()).unwrap_or(0);
-                    if last_monitor_count != 0 && count != last_monitor_count {
-                        relayout_and_broadcast(&app);
+                }
+                if display_changed || do_housekeeping {
+                    let snap = app_topology_snapshot(&app);
+                    let topo_diff = topology_changed(last_topology.as_deref(), &snap);
+                    if !snap.is_empty() {
+                        last_topology = Some(snap);
                     }
-                    last_monitor_count = count;
-                    // Display configuration changes (resolution / DPI / monitor unplugged).
-                    if let Ok(Some(monitor)) = dock.current_monitor() {
-                        let key = (
-                            monitor.position().x,
-                            monitor.position().y,
-                            monitor.size().width,
-                            monitor.size().height,
-                            (monitor.scale_factor() * 1000.0) as u64,
-                        );
-                        if last_monitor.is_some_and(|prev| prev != key) {
-                            relayout_and_broadcast(&app);
+                    if display_changed || topo_diff {
+                        relayout_and_broadcast(&app);
+                    } else if !hidden && !auto.is_hidden() {
+                        if let (Some(actual), Some(expected)) = (hwnd_rect(cached_hwnd), expected_dock_rect(&app)) {
+                            if rect_drifted(actual, expected) {
+                                relayout_and_broadcast(&app);
+                            }
                         }
-                        last_monitor = Some(key);
                     }
                 }
                 if last_broadcast.elapsed() >= Duration::from_secs(5) {
@@ -2492,6 +2587,56 @@ mod tests {
         assert_eq!(DockEdge::parse("bottom"), DockEdge::Bottom);
         assert_eq!(DockEdge::parse("sideways"), DockEdge::Bottom);
         assert_eq!(DockEdge::Top.as_str(), "top");
+    }
+
+    #[test]
+    fn monitor_topology_snapshot_sorts_and_ignores_order() {
+        let mon1 = (Some(r"\\.\DISPLAY1".to_string()), 0, 0, 1920, 1080, 1000);
+        let mon2 = (Some(r"\\.\DISPLAY2".to_string()), 1920, 0, 2560, 1440, 1250);
+        let snap_ab = monitor_topology_snapshot([mon1.clone(), mon2.clone()]);
+        let snap_ba = monitor_topology_snapshot([mon2, mon1]);
+        assert_eq!(snap_ab, snap_ba);
+        assert!(!topology_changed(Some(&snap_ab), &snap_ba));
+    }
+
+    #[test]
+    fn monitor_topology_diff_catches_resolution_dpi_position_and_count_changes() {
+        let mon1 = (Some(r"\\.\DISPLAY1".to_string()), 0, 0, 1920, 1080, 1000);
+        let mon2 = (Some(r"\\.\DISPLAY2".to_string()), 1920, 0, 2560, 1440, 1250);
+        let base = monitor_topology_snapshot([mon1.clone(), mon2.clone()]);
+        // Initial baseline and transient empty snapshots never trigger a relayout.
+        assert!(!topology_changed(None, &base));
+        assert!(!topology_changed(Some(&base), &[]));
+        // Same count (2 monitors): secondary resolution changed.
+        let res_changed = monitor_topology_snapshot([mon1.clone(), (mon2.0.clone(), 1920, 0, 3840, 2160, 1250)]);
+        assert!(topology_changed(Some(&base), &res_changed));
+        // Same count (2 monitors): secondary DPI changed.
+        let dpi_changed = monitor_topology_snapshot([mon1.clone(), (mon2.0.clone(), 1920, 0, 2560, 1440, 1500)]);
+        assert!(topology_changed(Some(&base), &dpi_changed));
+        // Same count (2 monitors): secondary position changed.
+        let pos_changed = monitor_topology_snapshot([mon1.clone(), (mon2.0.clone(), -2560, 0, 2560, 1440, 1250)]);
+        assert!(topology_changed(Some(&base), &pos_changed));
+        // Monitor unplugged (2 -> 1) or plugged in (1 -> 2).
+        let single = monitor_topology_snapshot([mon1]);
+        assert!(topology_changed(Some(&base), &single));
+        assert!(topology_changed(Some(&single), &base));
+    }
+
+    #[test]
+    fn rect_drifted_respects_deadband_and_detects_dpi_rescale() {
+        let expected = MonitorRect { x: 38, y: 552, width: 1843, height: 528 };
+        let exact = RECT { left: 38, top: 552, right: 38 + 1843, bottom: 552 + 528 };
+        assert!(!rect_drifted(exact, expected));
+        // 1 px rounding stays within LAYOUT_DEADBAND (2 px).
+        let within_deadband = RECT { left: 39, top: 551, right: 39 + 1842, bottom: 551 + 529 };
+        assert!(!rect_drifted(within_deadband, expected));
+        // Mixed-DPI WM_DPICHANGED rescale (e.g. 528 -> 660 px at 1.25x) or >= 2 px shift is detected.
+        let rescaled = RECT { left: 38, top: 420, right: 38 + 2304, bottom: 420 + 660 };
+        assert!(rect_drifted(rescaled, expected));
+        let shifted = RECT { left: 40, top: 552, right: 40 + 1843, bottom: 552 + 528 };
+        assert!(rect_drifted(shifted, expected));
+        let empty = RECT { left: 100, top: 100, right: 50, bottom: 50 };
+        assert!(rect_drifted(empty, expected));
     }
 }
 
