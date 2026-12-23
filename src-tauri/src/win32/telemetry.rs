@@ -85,10 +85,34 @@ struct Adapter {
     if_type: u32,
     up: bool,
     has_gateway: bool,
+    hardware: bool,
     name: String,
 }
 
+fn hardware_interfaces() -> Option<std::collections::HashSet<u32>> {
+    unsafe {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table).is_err() || table.is_null() {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let mut out = std::collections::HashSet::with_capacity(rows.len());
+        for row in rows {
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            let hardware = flags & 0x01 != 0;
+            let filter = flags & 0x02 != 0;
+            // 24 = IF_TYPE_SOFTWARE_LOOPBACK, 53 = IF_TYPE_PROP_VIRTUAL, 131 = IF_TYPE_TUNNEL
+            if hardware && !filter && !matches!(row.Type, 24 | 53 | 131) {
+                out.insert(row.InterfaceIndex);
+            }
+        }
+        FreeMibTable(table as *const core::ffi::c_void);
+        Some(out)
+    }
+}
+
 fn adapters() -> Vec<Adapter> {
+    let hw = hardware_interfaces();
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
     let mut size: u32 = 16 * 1024;
     for _ in 0..3 {
@@ -106,11 +130,13 @@ fn adapters() -> Vec<Adapter> {
         let mut cur = head as *const IP_ADAPTER_ADDRESSES_LH;
         while !cur.is_null() {
             let a = unsafe { &*cur };
+            let index = unsafe { a.Anonymous1.Anonymous.IfIndex };
             out.push(Adapter {
-                index: unsafe { a.Anonymous1.Anonymous.IfIndex },
+                index,
                 if_type: a.IfType,
                 up: a.OperStatus == IfOperStatusUp,
                 has_gateway: !a.FirstGatewayAddress.is_null(),
+                hardware: hw.as_ref().map_or_else(|| kind_of(a.IfType).is_some(), |set| set.contains(&index)),
                 name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
             });
             cur = a.Next;
@@ -128,20 +154,31 @@ fn kind_of(if_type: u32) -> Option<&'static str> {
     }
 }
 
-/// Pure decision: the default-route interface wins when it is Ethernet / Wi-Fi; behind a VPN or
-/// another virtual interface, fall back to an up physical adapter with a gateway (wired first).
+/// Pure decision: prefer hardware adapters over virtual/TUN/hypervisor adapters. When a VPN/TUN
+/// claims the default route (`best_index`) and strips `FirstGatewayAddress` from the physical NIC,
+/// fall back to an up hardware adapter (wired first).
 fn classify(best_index: Option<u32>, adapters: &[Adapter]) -> (&'static str, Option<String>) {
     if let Some(best) = best_index.and_then(|i| adapters.iter().find(|a| a.index == i && a.up)) {
-        if let Some(kind) = kind_of(best.if_type) {
-            return (kind, Some(best.name.clone()));
+        if best.hardware {
+            if let Some(kind) = kind_of(best.if_type) {
+                return (kind, Some(best.name.clone()));
+            }
         }
     }
-    if best_index.is_none() && !adapters.iter().any(|a| a.up && a.has_gateway) {
+    if best_index.is_none() && !adapters.iter().any(|a| a.up && a.hardware && a.has_gateway) {
         return ("disconnected", None);
     }
-    for wanted in [IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211] {
-        if let Some(a) = adapters.iter().find(|a| a.up && a.has_gateway && a.if_type == wanted) {
-            return (kind_of(wanted).unwrap_or("disconnected"), Some(a.name.clone()));
+    for require_gateway in [true, false] {
+        if !require_gateway && best_index.is_none() {
+            break;
+        }
+        for wanted in [IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211] {
+            if let Some(a) = adapters
+                .iter()
+                .find(|a| a.up && a.hardware && (!require_gateway || a.has_gateway) && a.if_type == wanted)
+            {
+                return (kind_of(wanted).unwrap_or("disconnected"), Some(a.name.clone()));
+            }
         }
     }
     ("disconnected", None)
@@ -894,13 +931,16 @@ mod monitor_tests {
 mod network_tests {
     use super::*;
 
-    fn adapter(index: u32, if_type: u32, up: bool, has_gateway: bool, name: &str) -> Adapter {
-        Adapter { index, if_type, up, has_gateway, name: name.into() }
+    fn adapter(index: u32, if_type: u32, up: bool, has_gateway: bool, hardware: bool, name: &str) -> Adapter {
+        Adapter { index, if_type, up, has_gateway, hardware, name: name.into() }
     }
 
     #[test]
     fn default_route_interface_decides_the_type() {
-        let list = [adapter(4, IF_TYPE_ETHERNET_CSMACD, true, true, "Ethernet"), adapter(9, IF_TYPE_IEEE80211, true, true, "Wi-Fi")];
+        let list = [
+            adapter(4, IF_TYPE_ETHERNET_CSMACD, true, true, true, "Ethernet"),
+            adapter(9, IF_TYPE_IEEE80211, true, true, true, "Wi-Fi"),
+        ];
         assert_eq!(classify(Some(4), &list), ("ethernet", Some("Ethernet".into())));
         assert_eq!(classify(Some(9), &list), ("wifi", Some("Wi-Fi".into())));
     }
@@ -908,17 +948,65 @@ mod network_tests {
     #[test]
     fn vpn_falls_back_to_the_physical_adapter_wired_first() {
         // 53 = IF_TYPE_PROP_VIRTUAL (VPN tunnel carrying the default route).
-        let list = [adapter(20, 53, true, true, "VPN"), adapter(9, IF_TYPE_IEEE80211, true, true, "Wi-Fi"), adapter(4, IF_TYPE_ETHERNET_CSMACD, true, true, "Ethernet")];
+        let list = [
+            adapter(20, 53, true, true, false, "VPN"),
+            adapter(9, IF_TYPE_IEEE80211, true, true, true, "Wi-Fi"),
+            adapter(4, IF_TYPE_ETHERNET_CSMACD, true, true, true, "Ethernet"),
+        ];
         assert_eq!(classify(Some(20), &list), ("ethernet", Some("Ethernet".into())));
-        let wifi_only = [adapter(20, 53, true, true, "VPN"), adapter(9, IF_TYPE_IEEE80211, true, true, "Wi-Fi")];
+        let wifi_only = [
+            adapter(20, 53, true, true, false, "VPN"),
+            adapter(9, IF_TYPE_IEEE80211, true, true, true, "Wi-Fi"),
+        ];
         assert_eq!(classify(Some(20), &wifi_only).0, "wifi");
     }
 
     #[test]
+    fn tun_claiming_route_without_physical_gateway_falls_back_to_hardware_ethernet() {
+        let list = [
+            adapter(20, 53, true, true, false, "sing-box Tun"),
+            adapter(4, IF_TYPE_ETHERNET_CSMACD, true, false, true, "Ethernet"),
+        ];
+        assert_eq!(classify(Some(20), &list), ("ethernet", Some("Ethernet".into())));
+        let tunnel_131 = [
+            adapter(21, 131, true, true, false, "WireGuard Tunnel"),
+            adapter(4, IF_TYPE_ETHERNET_CSMACD, true, false, true, "Ethernet"),
+        ];
+        assert_eq!(classify(Some(21), &tunnel_131), ("ethernet", Some("Ethernet".into())));
+    }
+
+    #[test]
+    fn virtual_ethernet_is_ignored_in_favor_of_hardware_wifi() {
+        let list = [
+            adapter(12, IF_TYPE_ETHERNET_CSMACD, true, true, false, "vEthernet (Default Switch)"),
+            adapter(9, IF_TYPE_IEEE80211, true, true, true, "Wi-Fi"),
+        ];
+        assert_eq!(classify(Some(12), &list), ("wifi", Some("Wi-Fi".into())));
+        let behind_tun = [
+            adapter(20, 53, true, true, false, "sing-box Tun"),
+            adapter(12, IF_TYPE_ETHERNET_CSMACD, true, true, false, "vEthernet (WSL)"),
+            adapter(9, IF_TYPE_IEEE80211, true, false, true, "Wi-Fi"),
+        ];
+        assert_eq!(classify(Some(20), &behind_tun), ("wifi", Some("Wi-Fi".into())));
+    }
+
+    #[test]
     fn no_route_and_no_gateway_is_disconnected() {
-        let list = [adapter(4, IF_TYPE_ETHERNET_CSMACD, false, false, "Ethernet"), adapter(9, IF_TYPE_IEEE80211, true, false, "Wi-Fi")];
+        let list = [
+            adapter(4, IF_TYPE_ETHERNET_CSMACD, false, false, true, "Ethernet"),
+            adapter(9, IF_TYPE_IEEE80211, true, false, true, "Wi-Fi"),
+        ];
         assert_eq!(classify(None, &list), ("disconnected", None));
         assert_eq!(classify(None, &[]), ("disconnected", None));
+    }
+
+    #[test]
+    fn offline_with_only_virtual_adapters_is_disconnected() {
+        let list = [
+            adapter(12, IF_TYPE_ETHERNET_CSMACD, true, true, false, "vEthernet (Default Switch)"),
+            adapter(4, IF_TYPE_ETHERNET_CSMACD, false, false, true, "Ethernet"),
+        ];
+        assert_eq!(classify(None, &list), ("disconnected", None));
     }
 
     /// The real machine: always one of the three states, with a name when connected.

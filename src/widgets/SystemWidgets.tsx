@@ -134,11 +134,12 @@ export function QuickTogglesWidget({ span }: WidgetProps) {
   const radio = (key: "wifi" | "bluetooth") => ({ on: state(key), busy: busy === key, onToggle: () => void toggle(key) });
 
   const showLabel = span === "3x1";
-  // Network pill: icon + tooltip follow the active connection; the click opens the Wi-Fi list.
+  // Network pill: icon + tooltip follow the active connection; Ethernet opens Windows Ethernet settings, Wi-Fi opens the Wi-Fi list.
   const networkType = last?.networkType ?? "wifi";
+  const isEthernet = networkType === "ethernet";
   const adapter = last?.networkAdapter ?? null;
   const network =
-    networkType === "ethernet"
+    isEthernet
       ? { icon: EthernetPort, label: adapter ?? "Ethernet", title: t("network.ethernet", { name: adapter ?? "Ethernet" }) }
       : networkType === "disconnected"
         ? { icon: WifiOff, label: t("toggle.wifi"), title: `${t("network.offline")} · ${state("wifi") ? t("toggle.on", { label: t("toggle.wifi") }) : t("toggle.off", { label: t("toggle.wifi") })}` }
@@ -150,11 +151,11 @@ export function QuickTogglesWidget({ span }: WidgetProps) {
         icon={network.icon}
         label={network.label}
         title={network.title}
-        on={state("wifi")}
-        busy={busy === "wifi"}
-        onClick={() => show("wifi")}
+        on={isEthernet ? true : state("wifi")}
+        busy={isEthernet ? false : busy === "wifi"}
+        onClick={() => (isEthernet ? !preview && openPage("ms-settings:network-ethernet") : show("wifi"))}
         showLabel={showLabel}
-        expanded={open && panel === "wifi"}
+        expanded={isEthernet ? undefined : open && panel === "wifi"}
       />
       <TogglePill icon={Bluetooth} label={t("toggle.bluetooth")} on={state("bluetooth")} busy={busy === "bluetooth"} onClick={() => show("bluetooth")} showLabel={showLabel} expanded={open && panel === "bluetooth"} />
       <TogglePill icon={RadioTower} label={t("toggle.hotspot")} on={state("hotspot")} busy={busy === "hotspot"} onClick={() => void toggle("hotspot")} showLabel={showLabel} />
