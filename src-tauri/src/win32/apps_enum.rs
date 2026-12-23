@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RPC_E_CHANGED_MODE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -147,14 +147,13 @@ static STA: Lazy<Mutex<std::sync::mpsc::Sender<StaJob>>> = Lazy::new(|| {
     std::thread::Builder::new()
         .name("lucent-shell-sta".into())
         .spawn(move || {
-            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            if hr.is_err() && hr != RPC_E_CHANGED_MODE {
-                eprintln!("[lucent] shell STA init failed: {hr:?}");
+            let _com = super::ComApartment::sta();
+            if !_com.is_ok() {
+                eprintln!("[lucent] shell STA init failed");
             }
             for job in rx {
                 job();
             }
-            unsafe { CoUninitialize() };
         })
         .expect("spawn shell STA thread");
     Mutex::new(tx)

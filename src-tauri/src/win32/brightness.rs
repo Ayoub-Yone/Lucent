@@ -24,7 +24,7 @@ use windows::Win32::Devices::Display::{
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, EOAC_NONE,
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE,
     RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
@@ -199,20 +199,6 @@ fn ddc_set(id: &str, percent: u32) -> Result<Display, String> {
 // ---------------------------------------------------------------------------------------------
 // WMI (internal panel)
 // ---------------------------------------------------------------------------------------------
-
-struct Com(bool);
-impl Com {
-    fn init() -> Com {
-        Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
-    }
-}
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
 
 fn wmi() -> Option<IWbemServices> {
     unsafe {
@@ -413,7 +399,7 @@ fn internal_write(percent: u32) -> Result<Display, String> {
 /// Every display whose brightness lucent can change: the internal panel first, then DDC/CI monitors.
 pub fn list() -> Vec<Display> {
     let _bus = BUS.lock();
-    let _com = Com::init();
+    let _com = super::ComApartment::mta();
     let mut out: Vec<Display> = internal_read().into_iter().collect();
     out.extend(ddc_displays());
     out
@@ -421,7 +407,7 @@ pub fn list() -> Vec<Display> {
 
 pub fn set(id: &str, percent: u32) -> Result<Display, String> {
     let _bus = BUS.lock();
-    let _com = Com::init();
+    let _com = super::ComApartment::mta();
     if id == "internal" { internal_write(percent) } else { ddc_set(id, percent) }
 }
 

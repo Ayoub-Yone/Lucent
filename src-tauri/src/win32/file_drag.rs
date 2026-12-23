@@ -49,13 +49,16 @@ pub fn start(paths: Vec<String>) -> Result<(), String> {
 
 /// Windows' open dialog limited to programs and shortcuts (its own STA thread). `None` when cancelled.
 pub fn pick_program() -> Result<Option<String>, String> {
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
     use windows::core::w;
-    std::thread::spawn(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let result = (|| {
+    std::thread::spawn(|| {
+        let _com = super::ComApartment::sta();
+        if !_com.is_ok() {
+            return Err("COM initialization failed".to_string());
+        }
+        unsafe {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
             let filter = [COMDLG_FILTERSPEC { pszName: w!("Programs"), pszSpec: w!("*.exe;*.lnk") }];
             dialog.SetFileTypes(&filter).map_err(|e| e.to_string())?;
@@ -70,9 +73,7 @@ pub fn pick_program() -> Result<Option<String>, String> {
             let path = raw.to_string().map_err(|e| e.to_string());
             CoTaskMemFree(Some(raw.0 as _));
             path.map(Some)
-        })();
-        CoUninitialize();
-        result
+        }
     })
     .join()
     .map_err(|_| "the file dialog crashed".to_string())?
