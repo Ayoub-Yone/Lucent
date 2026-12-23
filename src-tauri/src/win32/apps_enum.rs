@@ -651,19 +651,29 @@ pub fn list_apps() -> Vec<AppEntry> {
                     None => (first.title.clone(), format!("hwnd:{}", first.hwnd.0 as i64), None),
                 }
             }
-            None => (
-                display_name(&first.exe, &first.title),
-                match (&first.aumid, first.exe.is_empty()) {
-                    (Some(aumid), _) => format!("{}{aumid}", super::app_search::APPS_FOLDER_PREFIX),
-                    (None, true) => format!("hwnd:{}", first.hwnd.0 as i64),
-                    (None, false) => first.exe.clone(),
-                },
-                exe_path.clone(),
-            ),
+            None => {
+                let (icon_key, launch_path) = unpinned_icon_and_launch(first.aumid.as_deref(), &first.exe, first.hwnd.0 as i64);
+                (display_name(&first.exe, &first.title), icon_key, launch_path)
+            }
         };
         out.push(AppEntry { id: key, name, exe_path, icon_key, pinned_path: None, launch_path, windows, is_active });
     }
     out
+}
+
+/// Icon key and launch target for an unpinned non-PWA window group.
+/// Packaged / Win11 native apps (with an AUMID) fail `ShellExecuteExW` on their `WindowsApps\...\App.exe` path,
+/// so both icon lookup and launching must use `shell:AppsFolder\<AUMID>`.
+fn unpinned_icon_and_launch(aumid: Option<&str>, exe: &str, hwnd: i64) -> (String, Option<String>) {
+    if let Some(aumid) = aumid.filter(|s| !s.is_empty()) {
+        let target = format!("{}{aumid}", super::app_search::APPS_FOLDER_PREFIX);
+        return (target.clone(), Some(target));
+    }
+    if exe.is_empty() {
+        (format!("hwnd:{hwnd}"), None)
+    } else {
+        (exe.to_string(), Some(exe.to_string()))
+    }
 }
 
 /// A pin collects the windows of its executable, or of its AUMID for a `shell:AppsFolder` pin (Store apps, web apps).
@@ -1164,6 +1174,15 @@ pub fn run_uninstaller(file: String, args: String, elevate: bool) -> Result<(), 
 const PKEY_LINK_TARGET_PARSING_PATH: windows::Win32::Foundation::PROPERTYKEY =
     windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25), pid: 2 };
 
+fn desktop_exe_aumid_allowed(aumid: &str) -> bool {
+    !aumid.contains("_crx_")
+}
+
+fn is_desktop_exe_candidate(exe: &str) -> bool {
+    let lower = exe.to_ascii_lowercase();
+    lower.ends_with(".exe") && !lower.contains(r"\windowsapps\") && Path::new(exe).exists()
+}
+
 /// The desktop executable behind a launch target: a `.lnk`'s target, an `.exe`, or the program a Start entry
 /// (`shell:AppsFolder\Chrome`) runs. None for Store apps (WindowsApps) and web apps. Needs COM on this thread.
 fn desktop_exe(target: &str) -> Option<String> {
@@ -1174,7 +1193,7 @@ fn desktop_exe(target: &str) -> Option<String> {
             target.to_ascii_lowercase().ends_with(".exe").then(|| target.to_string())
         };
     };
-    if aumid.contains("_crx_") || aumid.contains('!') {
+    if !desktop_exe_aumid_allowed(aumid) {
         return None;
     }
     known_folder_exe(aumid).or_else(|| {
@@ -1188,8 +1207,7 @@ fn desktop_exe(target: &str) -> Option<String> {
             CoTaskMemFree(Some(text.0 as *const core::ffi::c_void));
             s?
         };
-        let lower = exe.to_ascii_lowercase();
-        (lower.ends_with(".exe") && !lower.contains(r"\windowsapps\") && Path::new(&exe).exists()).then_some(exe)
+        is_desktop_exe_candidate(&exe).then_some(exe)
     })
 }
 
@@ -1614,5 +1632,58 @@ mod aumid_tests {
     #[test]
     fn desktop_process_has_no_aumid() {
         assert_eq!(super::process_aumid(std::process::id()), None);
+    }
+
+    #[test]
+    fn unpinned_packaged_apps_launch_via_apps_folder() {
+        use super::super::app_search::APPS_FOLDER_PREFIX;
+        use super::unpinned_icon_and_launch;
+
+        let aumid = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+        let windows_apps_exe = r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.0.0.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe";
+        let expected = format!("{APPS_FOLDER_PREFIX}{aumid}");
+        assert_eq!(
+            unpinned_icon_and_launch(Some(aumid), windows_apps_exe, 100),
+            (expected.clone(), Some(expected))
+        );
+
+        let desktop = r"C:\Program Files\Mozilla Firefox\firefox.exe";
+        assert_eq!(
+            unpinned_icon_and_launch(None, desktop, 101),
+            (desktop.to_string(), Some(desktop.to_string()))
+        );
+        assert_eq!(
+            unpinned_icon_and_launch(Some(""), desktop, 102),
+            (desktop.to_string(), Some(desktop.to_string()))
+        );
+        assert_eq!(
+            unpinned_icon_and_launch(None, "", 103),
+            ("hwnd:103".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn desktop_exe_allows_store_aumids_but_rejects_crx_and_windowsapps() {
+        use super::super::app_search::APPS_FOLDER_PREFIX;
+        use super::{desktop_exe, desktop_exe_aumid_allowed, is_desktop_exe_candidate};
+
+        assert!(!desktop_exe_aumid_allowed("Chrome._crx_abcdef"));
+        assert!(desktop_exe_aumid_allowed("Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!App"));
+        assert!(desktop_exe_aumid_allowed("MSEdge"));
+        assert_eq!(desktop_exe(&format!("{APPS_FOLDER_PREFIX}Chrome._crx_abcdef")), None);
+
+        let root = std::env::temp_dir().join(format!("lucent-desktop-exe-{}", std::process::id()));
+        let normal_exe = root.join("Browser").join("browser.exe");
+        let store_exe = root.join("WindowsApps").join("Pkg_1.0").join("browser.exe");
+        std::fs::create_dir_all(normal_exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(store_exe.parent().unwrap()).unwrap();
+        std::fs::write(&normal_exe, b"").unwrap();
+        std::fs::write(&store_exe, b"").unwrap();
+
+        assert!(is_desktop_exe_candidate(&normal_exe.to_string_lossy()));
+        assert!(!is_desktop_exe_candidate(&store_exe.to_string_lossy()));
+        assert!(!is_desktop_exe_candidate(&root.join("missing.exe").to_string_lossy()));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
